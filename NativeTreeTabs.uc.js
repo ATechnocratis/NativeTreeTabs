@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           Native Tree Tabs
-// @version        0.4.6.0
+// @version        0.4.7.0
 // @supports       153+
 // @branch         main
 // ==/UserScript==
@@ -9,6 +9,7 @@
 -----Contents------
   - Main Object
   - Helper Functions
+  - Extra features
   - Auto-update
   - Settings
   - Run script
@@ -27,6 +28,7 @@
   const CUSTOMIZE_URL = "chrome://browser/content/sidebar/sidebar-customize.html";
   const SCRIPT_FILENAME = "NativeTreeTabs.uc.js";
   const REPO = "ATechnocratis/NativeTreeTabs";
+  let _colorizedDomains = [];
 
   window.nativeTreeTabs = {
     _tabEvents: ["SSTabRestoring", "TabClose", "TabOpen", "TabMove", "TabSelect", "TabUnpinned", "TabGroupUngroup", "TabGroupCreateByUser", "TabGrouped", "TabUngrouped"],
@@ -54,17 +56,17 @@
     originalPreviewPanelDeactivate: null,
     originalGoBack: null,
     originalTabBoxEnsureElementIsVisible: null,
-    shortcuts: new Array(),
-    customStyle: new Array(),
-    domElements: new Array(),
+    shortcuts: [],
+    customStyle: [],
+    domElements: [],
     observedPrefs: new Map(),
-    observersList: new Array(),
+    observersList: [],
     selectedPanel: null,
     previousSelectedPanel: null,
-    tabPanels: new Array(),
-    hoverTabs: new Array(),
+    tabPanels: [],
+    hoverTabs: [],
     allowHoverTabsClear: true,
-    previousSelectedTab: new Array(),
+    previousSelectedTab: [],
     selectedTab: null,
     clickedActiveTab: null,
     contextTab: null,
@@ -137,6 +139,19 @@
     addColorTabContext: {
       value: false
     },
+    autoColorTabs: {
+      value: false,
+      onEnable: colorizeTabsByDomain,
+      onDisable: colorizeTabsByDomain,
+    },
+    colorGenParameters: {
+      value: null,
+    },
+    colorGenSeed: {
+      value: 535
+    },
+    generatedColors: [],
+    generatedColorsLight: [],
 
     init: function() {
 
@@ -187,6 +202,11 @@
 
       let nestTabElements = addNestTabsInTabContextMenu();
       this.domElements.push(...nestTabElements);
+
+      // Generate colors to be used for tab coloring
+      if (this.autoColorTabs) {
+        this.generateColorsForAutoColorize();
+      }
 
       //Check if tabs existed before initialization
       gBrowser.tabs.forEach((tab) => {
@@ -306,7 +326,7 @@
       nativeTreeTabs.hoverTabs.forEach((aTab) => {
         aTab.removeAttribute("multiselected");
       });
-      nativeTreeTabs.hoverTabs = new Array();
+      nativeTreeTabs.hoverTabs = [];
 
       //Remove styles
       let styleSvc = Cc["@mozilla.org/content/style-sheet-service;1"].getService(
@@ -318,7 +338,18 @@
       let unRegisterOnly = true;
       updateDomainColorRulesStyle(unRegisterOnly);
 
-      this.customStyle = new Array();
+      if (this.domainAutoColorStyles != null) {
+        this.domainAutoColorStyles.forEach(function(style) {
+          styleSvc.unregisterSheet(style[0], style[1]);
+        });
+      }
+
+      this.domainAutoColorStyles = [];
+      this.customStyle = [];
+
+      _colorizedDomains = [];
+      this.generatedColors = [];
+      this.generatedColorsLight = [];
 
       //Remove custom elements
       this.domElements.forEach(function(element) {
@@ -326,21 +357,21 @@
           element.remove();
         }
       });
-      this.domElements = new Array();
+      this.domElements = [];
 
       this.observersList.forEach(
         (observer) => {
           observer.disconnect();
         }
       );
-      this.observersList = new Array();
+      this.observersList = [];
       document.querySelectorAll(".group-tab-counter").forEach(
         (element) => {
           element.remove();
         }
       );
 
-      this.tabPanels = new Array();
+      this.tabPanels = [];
       this.selectedPanel = null;
 
       clearAlwaysOn();
@@ -363,6 +394,8 @@
           unsetAsTwistedRoot(aTab, false);
           aTab.removeAttribute("hidden-child");
           aTab.removeAttribute("hidden-child-rootID");
+          aTab.removeAttribute("domain");
+          aTab._currentDomain = null;
           if (aTab.hasAttribute("nestTab")) {
             let nestLabel = aTab.querySelector("[nestLabel]");
             if (nestLabel)
@@ -386,7 +419,11 @@
 
     onLocationChange(browser, webProgress, request, locationURI, flags) {
       let aTab = gBrowser.getTabForBrowser(browser);
-      setDomainAttr(aTab);
+      let oldDomain = aTab._currentDomain;
+      let newDomain = setDomainAttr(aTab);
+      if (this.autoColorTabs.value && newDomain != null && oldDomain != newDomain) {
+        this.autoColorizeTabByDomain(aTab, newDomain);
+      }
     },
 
     handleEvent: function(aEvent) {
@@ -411,6 +448,8 @@
         case "click": {
           if (aEvent.button == 0 && aEvent.currentTarget.className === "tab-icon-stack") {
             this.twistyClick(aEvent);
+          } else if (aEvent.button == 2 && aEvent.currentTarget.className === "tab-icon-stack") {
+            this.selectTreeOnFaviconContext(aEvent);
           } else {
             this.closeTree(aEvent);
           }
@@ -590,7 +629,7 @@
 
     //Fix children depth and maybe move them together with parent
     updateChildrenFromIndex: function(aTab, prevPosition, newPosition, tabOriginalDepth, groupState = false, forceMultiselected = false, splitViewCreation = false) {
-      let tabsToMove = new Array();
+      let tabsToMove = [];
       let depthUpdate = false;
       let depthFix = 1;
       let possibleChildIndex = (prevPosition >= newPosition) ?
@@ -1669,7 +1708,7 @@
           this.hoverTabs.forEach((aTab) => {
             aTab.removeAttribute("multiselected");
           });
-          nativeTreeTabs.hoverTabs = new Array();
+          nativeTreeTabs.hoverTabs = [];
         }
       }
     },
@@ -1684,12 +1723,6 @@
         return;
       }
 
-      function addToHovertabs(tab) {
-        if (!tab.hidden && !(tab.group && tab.group.collapsed)) {
-          nativeTreeTabs.hoverTabs.push(tab);
-          tab.setAttribute("multiselected", "");
-        }
-      }
       let tabContextMenu = document.getElementById("tabContextMenu");
       let previousOver;
       let ogTab = getClosest(aEvent.target, ".tabbrowser-tab");
@@ -1719,26 +1752,26 @@
           previousOver = aTab
           if (aTab == ogTab) {
             if (nativeTreeTabs.hoverTabs.length > 1) {
-              for (var i = nativeTreeTabs.hoverTabs.length - 1; i >= 1; i--) {
+              for (let i = nativeTreeTabs.hoverTabs.length - 1; i >= 1; i--) {
                 nativeTreeTabs.hoverTabs[i].removeAttribute("multiselected", "");
               }
               nativeTreeTabs.hoverTabs.length = 1;
             }
           } else if (nativeTreeTabs.hoverTabs.includes(aTab)) {
             let index = nativeTreeTabs.hoverTabs.indexOf(aTab);
-            for (var i = nativeTreeTabs.hoverTabs.length - 1; i >= index; i--) {
+            for (let i = nativeTreeTabs.hoverTabs.length - 1; i >= index; i--) {
               nativeTreeTabs.hoverTabs[i].removeAttribute("multiselected", "");
               nativeTreeTabs.hoverTabs.splice(i, 1);
             }
           } else if (!nativeTreeTabs.hoverTabs.includes(aTab)) {
             let lastAdded = getPosition(nativeTreeTabs.hoverTabs[nativeTreeTabs.hoverTabs.length - 1]);
             if (getPosition(aTab) < getPosition(ogTab)) {
-              for (var i = lastAdded - 1; i >= getPosition(aTab); i--) {
+              for (let i = lastAdded - 1; i >= getPosition(aTab); i--) {
                 let t = gBrowser.tabs[i];
                 addToHovertabs(t);
               }
             } else {
-              for (var i = lastAdded + 1; i <= getPosition(aTab); i++) {
+              for (let i = lastAdded + 1; i <= getPosition(aTab); i++) {
                 let t = gBrowser.tabs[i];
                 addToHovertabs(t);
               }
@@ -1793,6 +1826,68 @@
       document.addEventListener("mouseup", handleMouseUp);
     },
 
+    selectTreeOnFaviconContext: function(aEvent) {
+      //Select a tab + the tree under it with right click on favicon
+      if (aEvent.button !== 2 || aEvent.ctrlKey || aEvent.shiftKey || aEvent.altKey || aEvent.metaKey) {
+        return;
+      }
+      // prone to break.
+      // this should run before the context
+      // menu open, so allow the event to
+      // continue, if it fails, add code
+      // to open the menu manually
+      // and prevent the event
+      // for version <=163 it works
+
+      // aEvent.preventDefault();
+      // aEvent.stopImmediatePropagation();
+
+
+      let ogTab = getClosest(aEvent.target, ".tabbrowser-tab");
+      if (!ogTab) return;
+
+      // highjack the hovertabs method
+      // could probably be remade
+      // using TabContextMenu.contextTabs ?
+
+      nativeTreeTabs.allowHoverTabsClear = false;
+
+      addToHovertabs(ogTab);
+
+      let nextTab = getNextTab(ogTab);
+      let treeDepth = getTreeDepth(ogTab);
+
+      while (nextTab) {
+        // and the descendants as context menu targets
+        let nextTabTreeDepth = getTreeDepth(nextTab);
+        if (nextTabTreeDepth == null || nextTabTreeDepth <= treeDepth) {
+          break;
+        }
+        addToHovertabs(nextTab);
+        nextTab = getNextTab(nextTab);
+      }
+
+      let clearOnClick = function(aEvent) {
+        if (aEvent.button == 0 &&
+          (getClosest(aEvent.target, "tab") == null || !getClosest(aEvent.target, "tab").hasAttribute("multiselected"))) {
+          setTimeout(() => {
+            nativeTreeTabs.allowHoverTabsClear = true;
+            nativeTreeTabs.clearHoverTabs(null, true);
+            // clear multi selected
+            // manually cause the browser changes
+            // the selected tab, for some reason
+            // (needs more investigation)
+            gBrowser.selectedTabs.forEach((aTab) => {
+              aTab.removeAttribute("multiselected");
+            });
+          }, 10);
+          document.removeEventListener("click", clearOnClick);
+        }
+      }
+
+      document.addEventListener("click", clearOnClick);
+
+    },
     flipActive: function(aTab = null) {
       if (aTab == null) {
         aTab = window.gBrowser.selectedTab;
@@ -1983,7 +2078,7 @@
       let treeDepth = getTreeDepth(aTab);
       if (!isTab(nextTab) || !hasTreeDepth(nextTab) ||
         (getTreeDepth(nextTab) <= treeDepth)) return;
-      let tabsToRemove = new Array();
+      let tabsToRemove = [];
       tabsToRemove.push(aTab);
       while (nextTab) {
         let nextTabTreeDepth = getTreeDepth(nextTab);
@@ -2311,7 +2406,7 @@
       if (restoredTreeId) {
         aTab.setAttribute("tree-id", restoredTreeId);
         window.nativeTreeTabs.tabsIds.set(restoredTreeId, aTab);
-        let childrenId = new Array();
+        let childrenId = [];
         childrenId.push(restoredTreeId);
         let rootTreeDepth = parseInt(restoredDepth, 10);
         //Find direct children (Depth difference == 1 )
@@ -2525,7 +2620,15 @@
         }
       }
 
-      setDomainAttr(aTab);
+      let domain = setDomainAttr(aTab);
+
+      if (this.autoColorTabs.value) {
+        setTimeout(() => {
+          try {
+            this.autoColorizeTabByDomain(aTab, domain);
+          } catch {}
+        }, 0);
+      }
 
       let nestTab = getCustomTabValue(aTab, "nestTab");
       if (nestTab && !aTab.hasAttribute("nestTab")) {
@@ -2854,7 +2957,7 @@
         nativeTreeTabs.customStyle.forEach(function(style) {
           styleSvc.unregisterSheet(style[0], style[1]);
         });
-        nativeTreeTabs.customStyle = new Array();
+        nativeTreeTabs.customStyle = [];
         nativeTreeTabs.customStyle.push(loadTabPanelsstyle());
         nativeTreeTabs.customStyle.push(loadNTTstyle());
 
@@ -2966,6 +3069,7 @@
         }
         return val;
       }
+
       let isBoolean = function(prefName, val, {
         defaultValue
       }) {
@@ -2976,11 +3080,55 @@
         }
         return val;
       }
+
       let isString = function(prefName, val, {
         defaultValue
       }) {
         if (typeof val != 'string') {
           console.warn(`Pref was reset ${prefName} (failed value:${val})`);
+          setPref(prefName, defaultValue);
+          return defaultValue;
+        }
+        return val;
+      }
+
+      let switchOnCloseValueCheck = function(prefName, val) {
+        let newValue = val;
+        let failed = false;
+        val = val.split(",");
+        for (let i = 0; i <= 10; i++) {
+          if (!val.includes(i.toString())) {
+            failed = true;
+            newValue = newValue + "," + i.toString();
+          }
+        }
+        if (failed) {
+          console.warn(`Pref was reset ${prefName} (failed value:${val})`);
+          setPref(prefName, newValue);
+        }
+        return newValue;
+      }
+
+      let colorAutoPerDomainParametersValueCheck = function(prefName, val, defaultValue) {
+        try {
+          params = JSON.parse(val);
+          if ((typeof params.step == null || !Number.isInteger(params.step) || params.step < 1 || params.step > 359) ||
+            (typeof params.lightModeBrightness == null || !Number.isInteger(params.lightModeBrightness) || params.lightModeBrightness < 1 || params.lightModeBrightness > 100) ||
+            (typeof params.darkModeBrightness == null || !Number.isInteger(params.darkModeBrightness) || params.darkModeBrightness < 1 || params.darkModeBrightness > 100) ||
+            (params.lightModeBrightness < params.darkModeBrightness) ||
+            (typeof params.lightSalt == null || !Number.isInteger(params.lightSalt) || params.lightSalt < 0 || params.lightSalt > 100) ||
+            (typeof params.saturationLow == null || !Number.isInteger(params.saturationLow) || params.saturationLow < 0 || params.saturationLow > 100) ||
+            (typeof params.saturationLowMax == null || !Number.isInteger(params.saturationLowMax) || params.saturationLowMax < params.saturationLow || params.saturationLowMax > 100) ||
+            (typeof params.saturationHighStart == null || !Number.isInteger(params.saturationHighStart) || params.saturationHighStart < params.saturationLowMax || params.saturationHighStart > 100) ||
+            (typeof params.saturationHighMax == null || !Number.isInteger(params.saturationHighMax) || params.saturationHighMax < params.saturationHighStart || params.saturationHighMax > 100) ||
+            (typeof params.allowedSimilarityWithCustomSetColors == null || !(typeof params.allowedSimilarityWithCustomSetColors == "number")) ||
+            (typeof params.minimumDistinctColors == null || !Number.isInteger(params.minimumDistinctColors)) ||
+            (typeof params.minimumDistinctColorsTriesPerStep == null || !Number.isInteger(params.minimumDistinctColorsTriesPerStep) || params.minimumDistinctColorsTriesPerStep > 100)
+          ) {
+            throw new Error(prefName + " was wrong and was reset");
+          }
+        } catch (error) {
+          console.error(error);
           setPref(prefName, defaultValue);
           return defaultValue;
         }
@@ -3008,23 +3156,6 @@
         maxValue: 2,
         defaultValue: 0
       });
-
-      let switchOnCloseValueCheck = function(prefName, val) {
-        let newValue = val;
-        let failed = false;
-        val = val.split(",");
-        for (var i = 0; i <= 10; i++) {
-          if (!val.includes(i.toString())) {
-            failed = true;
-            newValue = newValue + "," + i.toString();
-          }
-        }
-        if (failed) {
-          console.warn(`Pref was reset ${prefName} (failed value:${val})`);
-          setPref(prefName, newValue);
-        }
-        return newValue;
-      }
       this.observeTopic("treeTabs.behavior.switchOnClose", this.switchOnClose, this.switchOnClose.value, switchOnCloseValueCheck);
       this.observeTopic("treeTabs.rootTabTopMargin");
       this.observeTopic("treeTabs.branchTabTopMargin");
@@ -3043,8 +3174,57 @@
       this.observeTopic("treeTabs.style.groupTabCounter", null, true, isBoolean, true);
       this.observeTopic("treeTabs.style.bookmarksToolbarReposition", null, true, isBoolean, true);
       this.observeTopic("treeTabs.style.colorPerUsercontextId", null, true, isBoolean, true);
+      this.observeTopic("treeTabs.style.colorAutoPerDomain", this.autoColorTabs, this.autoColorTabs.value, isBoolean, false);
       this.observeTopic("treeTabs.style.domainColorRules");
       this.observeTopic("treeTabs.style.customColorIntensity");
+      this.observeTopic("treeTabs.style.fadeSessionRestoredTabs", null, true, isBoolean, true);
+
+      let colorGenParams = JSON.stringify({
+        // how many hue degrees between generated
+        // colors until 360
+        // 20 means 360/20 = 18 different hues
+        // to generate colors from
+        // * 2 (one low saturated, 
+        // and one one high) = 36 colors 
+        step: 20,
+        // light theme colors brightness
+        // values in [0,100]
+        lightModeBrightness: 80,
+        // dark theme (also [0,100] < light theme value)
+        darkModeBrightness: 40,
+        // change it from 0 to add randomness in light
+        // must add up to 100 + lightModeBrightness
+        lightSalt: 0,
+        // the low saturated colors
+        // saturation value
+        // random in range 
+        // [saturationLow,saturationLowMax]
+        saturationLow: 68,
+        saturationLowMax: 68,
+        // range for high
+        // saturated colors
+        saturationHighStart: 96,
+        saturationHighMax: 98,
+        // will not add colors  too similar
+        // to custom set ones
+        // 100 is 100% same colors (brightness and hue)
+        allowedSimilarityWithCustomSetColors: 94.0,
+        // min colors to generate
+        // (will override step if not reached)
+        minimumDistinctColors: 9,
+        // tries to generate colors in each step
+        // if minimum is not reached.
+        // useful in high randomness
+        // useless when no randomness exists
+        minimumDistinctColorsTriesPerStep: 3
+      });
+
+      this.observeTopic("treeTabs.style.colorAutoPerDomainParameters", this.colorGenParameters, colorGenParams, colorAutoPerDomainParametersValueCheck, colorGenParams);
+      this.observeTopic("treeTabs.style.colorAutoPerDomainSeed", this.colorGenSeed, this.colorGenSeed.value, isIntegerValueCheck, {
+        minValue: 0,
+        maxValue: 0x7FFFFFFF,
+        defaultValue: 0
+      });
 
       // Trick to update styles when window uidensity changes
       // (used for Personal toolbar repositioning)
@@ -3062,10 +3242,7 @@
         // });
       });
       // this.observeTopic("browser.uidensity");
-
-
       this.observeTopic("treeTabs.style.addColorTabContext", this.addColorTabContext, this.addColorTabContext.value, isBoolean, true);
-
       this.observeTopic("treeTabs.style.customGroups", null, 1, isIntegerValueCheck, {
         minValue: 0,
         maxValue: 5,
@@ -3081,14 +3258,12 @@
         maxValue: 8,
         defaultValue: 1
       });
-
       this.observeTopic("treeTabs.defaultPanelName", this.defaultPanelName, this.defaultPanelName.value, isString, "Default Panel");
       this.observeTopic("browser.tabs.insertRelatedAfterCurrent", this.moveNewTabsDirectlyUnderParent);
       this.observeTopic("treeTabs.update.autoUpdate", this.autoUpdate, this.autoUpdate.value, isBoolean, true);
       setPref("browser.tabs.dragDrop.createGroup.enabled", false);
       setPref("browser.tabs.groups.smart.enabled", false);
       setPref("svg.context-properties.content.enabled", true);
-
 
       const currentBrowserVersion = (AppConstants.MOZ_APP_NAME == "firefox") ? AppConstants.MOZ_APP_VERSION : Services.appinfo.version;
       if (!isNewVersion(currentBrowserVersion, "154")) {
@@ -3483,7 +3658,7 @@
         set(value) {
           try {
             if (nativeTreeTabs.hoverTabs.length > 1) {
-              _multiselected = true
+              _multiselected = true;
             } else {
               _multiselected = value;
             }
@@ -3550,7 +3725,7 @@
 
       //Overwrite add, unsplit and tab reverse functions of the splitview object
       function getFirstSplitViewTabChildren(t, setSecondTabAsNewTwistedRoot = null) {
-        let firstChildren = new Array();
+        let firstChildren = [];
         const tDepth = getTreeDepth(t);
         const firstTabId = t.tabs[0].getAttribute("tree-id");
         if (tDepth == null) {
@@ -4453,6 +4628,7 @@
         }, true);
       }
     },
+
     filterGroups: function(tabs) {
       //Extract groups from the array
       // remove the individual tabs
@@ -4462,10 +4638,10 @@
       let addedGroups = new Set();
 
       let result = [];
-      let includesAll = (arr, target) => target.every(v => arr.includes(v));
+      let includesAll = (array, target) => target.every(v => array.includes(v));
 
       function splitviewsToTabs(tabsArray) {
-        let newArray = new Array();
+        let newArray = [];
         tabsArray.forEach(function(t) {
           if (t.splitViewId) {
             newArray.push(...t.tabs);
@@ -4587,7 +4763,7 @@
 
     prepareTabsForPanelMove: function(tabs, group = false) {
 
-      let splitViewsFound = new Array();
+      let splitViewsFound = [];
       tabs.forEach(function(cTab, index) {
         //replaces split view childnodes with their splitview itself
         if (cTab.splitview) {
@@ -4702,7 +4878,11 @@
       return newArray;
     },
 
-    switchPanelOnScrollToggle: function(aEvent) {
+    switchPanelOnScroll: function(aEvent) {
+      if (aEvent.target.closest("#NTT-header").querySelector("#tab-panels-name") == null) {
+        // panel rename is active
+        return;
+      }
       aEvent.preventDefault();
       aEvent.stopImmediatePropagation();
       //change selected Panel on scroll
@@ -4722,7 +4902,7 @@
         "count": 0,
         "label": label,
         "selectedTab": null,
-        "previousSelectedTab": new Array()
+        "previousSelectedTab": []
       };
       this.tabPanels.push(panel0);
       this.selectedPanel = panel0;
@@ -4826,6 +5006,256 @@
       if (!tabIconImage) return;
       tabIconImage.style.removeProperty("content");
       tabIconImage.style.removeProperty("stroke");
+    },
+
+    autoColorizeTabByDomain: function(aTab, domain = null) {
+      if (domain == null) {
+        domain = (aTab._currentDomain != null) ? aTab._currentDomain : aTab.getAttribute("domain");
+        if (domain == null) {
+          domain = setDomainAttr(aTab);
+        }
+      }
+      if (domain == null || domain == "") {
+        return;
+      }
+
+      // (bugzilla.mozilla.org => mozilla.org)
+      const match = domain.match(
+        /([a-z0-9-]+\.[a-z]{2,})(?:\/|$)/i
+      );
+
+      domain = match ? match[1].toLowerCase() : domain;
+
+      // catch from the end to include subdomains
+      let operator = "$=";
+
+      if (domain.startsWith("about:")) {
+        // group about pages
+        domain = "about:";
+        operator = "^="
+      }
+
+      // if a rule for the domain exists no need to add it again
+      if (!_colorizedDomains.includes(domain)) {
+        // Get a number from the domain hash in the range of the colors array length.
+        // The color with this index will be used (with a fair use check). 
+        // Try to get a constant hue per domain no matter
+        // the length of the array.
+        // Change the seed to get a different mapping
+
+        const index = hashCode(domain, this.generatedColors.length, this.colorGenSeed.value);
+
+        if (this.generatedColorsUsed >= this.generatedColors.length) {
+          this.generatedColorsReuses++;
+          this.generatedColorsUsed = 0;
+        }
+
+        const bgColorNumber = getClosestLessUsedAtIndex(this.generatedColors, index, this.generatedColorsReuses)
+
+        function getClosestLessUsedAtIndex(array, targetIndex, lessThan) {
+          // Try to avoid reusing the same colors
+          // get a closer less used one,
+          // array is pre-sorted based on hue
+          const n = array.length;
+          if (n === 0) return -1;
+          // Check target itself
+          if (array[targetIndex].used < lessThan) return targetIndex;
+          // Search outward with wrap-around
+          for (let d = 1; d < n; d++) {
+            const left = (targetIndex - d + n) % n;
+            const right = (targetIndex + d) % n;
+
+            if (array[left].used < lessThan) return left;
+            if (array[right].used < lessThan) return right;
+          }
+          return -1;
+        }
+
+        if (bgColorNumber < 0 || bgColorNumber > this.generatedColors.length) {
+          // shouldn't happen
+          console.error("Out of bounds");
+          return;
+        }
+
+        this.generatedColors[bgColorNumber].used++;
+        this.generatedColorsLight[bgColorNumber].used++;
+        this.generatedColorsUsed++;
+
+        addRulesForDomain(domain, operator, this.generatedColors[bgColorNumber].color, this.generatedColorsLight[bgColorNumber].color);
+      }
+
+      function hashCode(str, N, seed = 0) {
+        // get a number in the 0-360 range
+        // then map it to an index to the array
+        // which must be sorted based on hue
+        let result = Math.min(Math.floor((cyrb53(str, seed) % 360) / (360 / N)), N - 1);
+        return result;
+      }
+
+      function addRulesForDomain(domain, operator, bgColorDark, bgColorLight) {
+        let styleSvc = Cc["@mozilla.org/content/style-sheet-service;1"].getService(Ci.nsIStyleSheetService);
+        // Auto-generate CSS stylesheet
+        let css = "#vertical-tabs {\n";
+        let bgRule = `--tree-auto-domain-color: light-dark(${bgColorLight},${bgColorDark});`;
+        css += `  tab[domain${operator}"${domain}"] { ${bgRule} }\n`;
+        css += "}\n";
+        let uri = Services.io.newURI("data:text/css;charset=UTF=8," + encodeURIComponent(css), null, null);
+        // load stylesheet
+        styleSvc.loadAndRegisterSheet(uri, Ci.nsIStyleSheetService.USER_SHEET);
+        // save for future unload
+        if (window.nativeTreeTabs.domainAutoColorStyles == null) {
+          window.nativeTreeTabs.domainAutoColorStyles = [];
+        }
+        window.nativeTreeTabs.domainAutoColorStyles.push([uri, Ci.nsIStyleSheetService.USER_SHEET]);
+        _colorizedDomains.push(domain);
+      }
+    },
+
+    generateColorsForAutoColorize: function() {
+      // Generates colors for auto domain coloring
+      // oklch color wheel is used to have a uniform lightness
+      // for each hue degree step 2 light&dark colors sets are generated
+      // one with high saturation and one with low
+      // tuning the variables the generation can have a little "randomness"
+      // this will lead to different colors generated per session
+      // (low by default)
+      // when a color is generated it won't be used if a similar color
+      // exists in the user custom set rules
+
+      let params;
+      let customSetColors = [];
+
+      this.generatedColorsReuses = 1;
+      this.generatedColorsUsed = 0;
+
+      loadCustomDomainRulesToArray(customSetColors);
+
+      try {
+        params = JSON.parse(this.colorGenParameters.value);
+      } catch (error) {
+        console.error(error);
+        return;
+      }
+
+      this.generatedColors = [];
+      this.generatedColorsLight = [];
+
+      let added = generateRandomColors(this.generatedColors, this.generatedColorsLight, customSetColors, params);
+
+      // check if the minimum number of distinct 
+      // colors to generate is reached
+      let minumNumberOfColors = params.minimumDistinctColors;
+      let repeatsPerStep = (
+          params.lightSalt == 0 &&
+          params.saturationLowMax == 0 &&
+          params.saturationHighStart == params.saturationHighMax) ?
+        1 : params.minimumDistinctColorsTriesPerStep;
+
+      while (params.step > 9 && (added < minumNumberOfColors)) {
+        let repeats = 0;
+        while (added < minumNumberOfColors && repeats < repeatsPerStep) {
+          repeats += 1;
+          this.generatedColors = [];
+          this.generatedColorsLight = [];
+          added = generateRandomColors(this.generatedColors, this.generatedColorsLight, customSetColors, params);
+        }
+        if (repeats >= repeatsPerStep) {
+          params.step = params.step - 3;
+        }
+      }
+
+      sortAndUpdateColorArray(this.generatedColors);
+      sortAndUpdateColorArray(this.generatedColorsLight);
+
+      function addGenColor(arrayDark, arrayLight, customColorsArray, color1, color2) {
+        for (let i = 0; i < customColorsArray.length; i++) {
+          if (colorSimilarity(customColorsArray[i], color1) >= params.allowedSimilarityWithCustomSetColors || colorSimilarity(customColorsArray[i], color2) >= params.allowedSimilarityWithCustomSetColors) {
+            // color too close to custom set one => don't add it
+            return 0;
+          }
+        }
+        arrayDark.push({
+          color: color1
+        });
+        arrayLight.push({
+          color: color2
+        });
+        return 1;
+      }
+
+      function generateRandomColors(arrayDark, arrayLight, customColorsArray, params) {
+
+        const limit = 360 - params.step + 1;
+        let totalAdds = 0;
+
+        for (let hueDeg = 0; hueDeg < limit; hueDeg += params.step) {
+          // try to normalize brightness (poor man Oklab)
+          const y = 0.143374 * Math.sin(0.0188233 * hueDeg + 2.23863) + 0.862944;
+          const saturationLow = randomInRange(params.saturationLow, params.saturationLowMax);
+          const saturationHigh = randomInRange(params.saturationHighStart, params.saturationHighMax);
+          const darkModeBrightness = Math.min(100, (params.darkModeBrightness + params.lightSalt) * y);
+          const lightModeBrightness = Math.min(100, (params.lightModeBrightness + params.lightSalt) * y);
+
+          // dark + light high sat
+          let add1 = addGenColor(arrayDark, arrayLight, customColorsArray, {
+            h: hueDeg,
+            s: saturationHigh,
+            l: darkModeBrightness,
+          }, {
+            h: hueDeg,
+            s: saturationHigh,
+            l: lightModeBrightness,
+          });
+          // dark + light low sat
+          let add2 = addGenColor(arrayDark, arrayLight, customColorsArray, {
+            h: hueDeg,
+            s: saturationLow,
+            l: darkModeBrightness,
+          }, {
+            h: hueDeg,
+            s: saturationLow,
+            l: lightModeBrightness,
+          });
+          totalAdds += add1 + add2;
+        }
+        return totalAdds;
+      }
+
+      function sortAndUpdateColorArray(array) {
+        array.sort((a, b) => (a.color.h + a.color.s / 100) - (b.color.h + b.color.s / 100));
+        for (let i = 0; i < array.length; i++) {
+          array[i] = {
+            color: hslToHex(array[i].color.h, array[i].color.s, array[i].color.l),
+            used: 0
+          }
+        }
+      }
+
+      function loadCustomDomainRulesToArray(arrayTo) {
+        // load custom user domain color rules
+        // to avoid using the same colors
+        let rulesStr = getPref("treeTabs.style.domainColorRules", "[]");
+        let rules = [];
+        try {
+          rules = JSON.parse(rulesStr);
+        } catch (error) {
+          console.error(error)
+        }
+        if (rules == null || rules.length === 0) {
+          //no custom user rules
+          return;
+        } else {
+          rules.forEach(rule => {
+            if (rule.bgColorDisabled) {
+              let ruleColor = rule.bgColor;
+              let color = parseColor(ruleColor);
+              arrayTo.push(color);
+              // let colorInt = getColorInt(color);
+              // mapTo.set(colorInt, color);
+            }
+          });
+        }
+      }
     },
 
     setPanelIcon: function(panel, icon) {
@@ -5032,7 +5462,7 @@
         "count": 0,
         "label": (label != null) ? label : "New Panel",
         "selectedTab": null,
-        "previousSelectedTab": new Array()
+        "previousSelectedTab": []
       }
 
       this.tabPanels.push(newPanel);
@@ -5184,8 +5614,8 @@
         }
       }
 
-      let tabsToMove = new Array();
-      let pinnedTabs = new Array();
+      let tabsToMove = [];
+      let pinnedTabs = [];
 
       gBrowser.tabs.forEach(function(aTab) {
         if (aTab.hasAttribute("panel-id")) {
@@ -5243,7 +5673,7 @@
 
       function positionPinnedTabsBasedOnTabPanelIndex(pinnedTabs, panel) {
         if (pinnedTabs == null) {
-          pinnedTabs = new Array();
+          pinnedTabs = [];
           gBrowser.pinnedTabsContainer.childNodes.forEach(function(cTab) {
             if (cTab.hasAttribute("panel-id")) {
               if (cTab.getAttribute("panel-id") === panelId) {
@@ -5688,7 +6118,7 @@
 
     indentTab: function(dir) {
       let tabs = (dir === "in") ? window.gBrowser.selectedTabs : window.gBrowser.selectedTabs.slice().reverse();
-      let splitViewsFound = new Array();
+      let splitViewsFound = [];
       tabs.forEach(function(aTab) {
         if (aTab.pinned || aTab.hasAttribute("tabPanel-hidden")) {
           return;
@@ -5745,12 +6175,12 @@
           gBrowser.TabMetrics.METRIC_SOURCE.DRAG_AND_DROP
         )
       };
-      let tabsToMove = new Array();
-      let groupsToMove = new Array();
-      let groupsChecked = new Array();
-      let nestChecked = new Array();
-      let nestsToMove = new Array();
-      let splitViewsFound = new Array();
+      let tabsToMove = [];
+      let groupsToMove = [];
+      let groupsChecked = [];
+      let nestChecked = [];
+      let nestsToMove = [];
+      let splitViewsFound = [];
 
       window.gBrowser.selectedTabs.forEach(function(aTab) {
         if (aTab.hasAttribute("moving-by-key")) {
@@ -6499,7 +6929,7 @@
   }
 
   function getAllTwistedRoots(aTab) {
-    let twistedRoots = new Array();
+    let twistedRoots = [];
     let root = aTab;
     let seen = new Set();
 
@@ -6593,11 +7023,15 @@
     try {
       //BrowserUtils.formatURIForDisplay(uri));
       if (baked) {
-        aTab.setAttribute("domain", uri.specIgnoringRef);
+        aTab._currentDomain = uri.spec.replace(/[?#].*/, '');
+        aTab.setAttribute("domain", aTab._currentDomain);
+        return aTab._currentDomain;
         // aTab.setAttribute("domain", spec.split(":")[0]);
       } else {
         let host = uri.host.replace("www.", "");
         aTab.setAttribute("domain", host);
+        aTab._currentDomain = host;
+        return host;
       }
     } catch (error) {
       console.error(error, spec);
@@ -6665,6 +7099,13 @@
       return true;
     }
     return false;
+  }
+
+  function addToHovertabs(tab) {
+    if (!tab.hidden && !(tab.group && tab.group.collapsed)) {
+      nativeTreeTabs.hoverTabs.push(tab);
+      tab.setAttribute("multiselected", "");
+    }
   }
 
   /*==============================*/
@@ -6819,7 +7260,27 @@
     return true;
   }
 
+  function findLastAccessedInTree(aTab) {
+    let treeDepth = getTreeDepth(aTab);
+    let nextTab = getNextTab(aTab);
+    let currentBest = (nextTab) ? nextTab.getAttribute("tree-id") : null;
+    let currentBestTab;
+    while (nextTab) {
+      let nextTabTreeDepth = getTreeDepth(nextTab);
+      if (nextTabTreeDepth == null || nextTabTreeDepth <= treeDepth) {
+        break;
+      }
+      if (nextTab.getAttribute("tree-id") >= currentBest && tabVisible(nextTab) && unloadedCheck(nextTab) && !nextTab.hasAttribute("tabPanel-hidden")) {
+        currentBest = nextTab.getAttribute("tree-id");
+        currentBestTab = nextTab;
+      }
+      nextTab = getNextTab(nextTab);
+    }
+    return currentBestTab;
+  }
+
   //Tab Panels corrections
+
   function correctTabLocationAccordingToPanelId(aTab, aTabPanelId, dir = -1) {
     if (aTab.pinned) {
       return correctPinnedTabLocationAccordingToPanelId(aTab, aTabPanelId, dir);
@@ -7029,7 +7490,11 @@
     }
     return returnVal;
   }
-  //_________________
+
+  /*==============================*/
+  /*       General functions      */
+  /*==============================*/
+
   function debugMsg(msg) {
     setTimeout(() => {
       if (nativeTreeTabs._debuggingMsg)
@@ -7043,7 +7508,7 @@
 
   function setPref(prefName, value) {
     try {
-      var prefBranch = getPrefBranch();
+      let prefBranch = getPrefBranch();
       if (typeof value == "string") {
         // if (gIsUTF8) {
         //   prefBranch.setStringPref(prefName, value);
@@ -7061,7 +7526,7 @@
   }
 
   function getPref(prefName) {
-    var prefBranch = getPrefBranch();
+    let prefBranch = getPrefBranch();
     switch (prefBranch.getPrefType(prefName)) {
       case prefBranch.PREF_STRING:
         // if (gIsUTF8) {
@@ -7079,7 +7544,7 @@
 
   function clearUserPref(prefName) {
     try {
-      var prefBranch = getPrefBranch();
+      let prefBranch = getPrefBranch();
       prefBranch.clearUserPref(prefName);
     } catch (error) {
       console.error("pref", error);
@@ -7120,10 +7585,10 @@
     };
   }
 
-  function moveItemInTheArray(arr, fromIndex, toIndex) {
-    var element = arr[fromIndex];
-    arr.splice(fromIndex, 1);
-    arr.splice(toIndex, 0, element);
+  function moveItemInTheArray(array, fromIndex, toIndex) {
+    let element = array[fromIndex];
+    array.splice(fromIndex, 1);
+    array.splice(toIndex, 0, element);
   }
 
   function getNextAvailableId(array) {
@@ -7192,6 +7657,172 @@
     }
   }
 
+  function cyrb53(str, seed) {
+    // cyrb53 (c) 2018 bryc (github.com/bryc)
+    let h1 = 0xdeadbeef ^ seed,
+      h2 = 0x41c6ce57 ^ seed;
+    for (let i = 0, ch; i < str.length; i++) {
+      ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+  }
+
+  /*==============================*/
+  /*       Color functions        */
+  /*==============================*/
+
+  function randomInRange(min, max) {
+    return Math.floor(Math.random() * (max - min + 1)) + min;
+  }
+
+  function parseColor(color, context = document.documentElement) {
+    const hex = resolveToHex(color, context);
+    const hsl = hexToHsl(hex.slice(0, 7));
+    return {
+      hex,
+      h: hsl.h,
+      s: hsl.s,
+      l: hsl.l,
+    };
+  }
+
+  function hslToHex(h, s, l, a = 1) {
+    s /= 100;
+    l /= 100;
+    const k = n => (n + h / 30) % 12;
+    const sat = s * Math.min(l, 1 - l);
+    const f = n =>
+      l - sat * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+    const toHex = x =>
+      Math.round(x * 255)
+      .toString(16)
+      .padStart(2, "0");
+    const aa = Math.round(Math.max(0, Math.min(1, a)) * 255)
+      .toString(16)
+      .padStart(2, "0");
+    return `#${toHex(f(0))}${toHex(f(8))}${toHex(f(4))}${aa}`;
+  }
+
+  function resolveToHex(color, context = document.documentElement) {
+    if (!color || typeof color !== "string") return "#0a84ffcc";
+    color = color.trim();
+    // #RGB
+    if (/^#[0-9a-f]{3}$/i.test(color)) {
+      color =
+        "#" +
+        color[1] + color[1] +
+        color[2] + color[2] +
+        color[3] + color[3] +
+        "ff";
+      return color.toLowerCase();
+    }
+    // #RRGGBB
+    if (/^#[0-9a-f]{6}$/i.test(color)) {
+      return (color + "ff").toLowerCase();
+    }
+    // #RRGGBBAA
+    if (/^#[0-9a-f]{8}$/i.test(color)) {
+      return color.toLowerCase();
+    }
+
+    // add to dom and then extract the color
+    let el = document.createElement("div");
+    el.style.color = color;
+    context.appendChild(el);
+    const computed = getComputedStyle(el).color;
+    el.remove();
+
+    const match = computed.match(
+      /rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)(?:[\s,/]+([\d.]+%?))?\s*\)/i
+    );
+    if (!match) return "#0a84ffcc";
+
+    const toHex = n => Number(n).toString(16).padStart(2, "0");
+    let a = 1;
+    if (match[4] != null) {
+      a = match[4].endsWith("%") ?
+        parseFloat(match[4]) / 100 :
+        parseFloat(match[4]);
+      if (Number.isNaN(a)) a = 1;
+    }
+    const aa = Math.round(Math.max(0, Math.min(1, a)) * 255)
+      .toString(16)
+      .padStart(2, "0");
+    return `#${toHex(match[1])}${toHex(match[2])}${toHex(match[3])}${aa}`;
+  }
+
+  function hexToHsl(hex) {
+    hex = resolveToHex(hex).slice(1, 7);
+
+    const r = parseInt(hex.substring(0, 2), 16) / 255;
+    const g = parseInt(hex.substring(2, 4), 16) / 255;
+    const b = parseInt(hex.substring(4, 6), 16) / 255;
+
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    let h, s, l = (max + min) / 2;
+    if (max === min) {
+      h = s = 0;
+    } else {
+      const d = max - min;
+      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      switch (max) {
+        case r:
+          h = (g - b) / d + (g < b ? 6 : 0);
+          break;
+        case g:
+          h = (b - r) / d + 2;
+          break;
+        case b:
+          h = (r - g) / d + 4;
+          break;
+      }
+      h /= 6;
+    }
+    return {
+      h: Math.round(h * 360),
+      s: Math.round(s * 100),
+      l: Math.round(l * 100),
+    };
+  }
+
+  function isDarkTheme() {
+    const t = getPref("browser.theme.toolbar-theme");
+    if (t === 0) return true;
+    if (t === 1) return false;
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  }
+
+  function alphaFromHex(hex) {
+    hex = resolveToHex(hex);
+    return parseInt(hex.slice(7, 9), 16) / 255;
+  }
+
+  function colorSimilarity(color1, color2) {
+    const dh = Math.abs(color1.h - color2.h) % 360;
+    const hueDiff = 100 - (Math.min(dh, 360 - dh) / 180 * 100);
+    // try to normalize brightness
+    const y1 = 0.143374 * Math.sin(0.0188233 * color1.h + 2.23863) + 0.862944;
+    const y2 = 0.143374 * Math.sin(0.0188233 * color2.h + 2.23863) + 0.862944;
+
+    const ds = 100 - Math.abs(color1.s - color2.s);
+    const dl = 100 - Math.abs(y1 * color1.l - y1 * color2.l);
+    const wH = 1,
+      wS = 0.1,
+      wL = 1;
+
+    return Math.sqrt((wH * hueDiff) ** 2 + (wS * ds) ** 2 + (wL * dl) ** 2) /
+      (Math.sqrt(wH ** 2 + wS ** 2 + wL ** 2));
+  }
+
+  /*==============================*/
+  /*    Dom elements functions    */
+  /*==============================*/
+
   function getNameFromInput(input, panel) {
     let name = input.value.trim();
     if (name && name != '') {
@@ -7211,6 +7842,7 @@
   }
 
   function addInputListeners(input, enterAction, escapeAction, blurAction, popup = null) {
+
     input.addEventListener("keydown", (aEvent) => {
       if (aEvent.key === "Enter") {
         enterAction();
@@ -7220,6 +7852,7 @@
         closePopupAfter(popup);
       }
     });
+
     setTimeout(() => {
       input.focus();
       input.select();
@@ -7228,6 +7861,7 @@
         closePopupAfter(popup);
       });
     }, 5);
+
   }
 
   function createInput(target, values) {
@@ -7264,9 +7898,9 @@
       return;
     }
     if (enable) {
-      tabPanelGroup.addEventListener("wheel", nativeTreeTabs.switchPanelOnScrollToggle, true);
+      tabPanelGroup.addEventListener("wheel", nativeTreeTabs.switchPanelOnScroll, true);
     } else {
-      tabPanelGroup.removeEventListener("wheel", nativeTreeTabs.switchPanelOnScrollToggle, true);
+      tabPanelGroup.removeEventListener("wheel", nativeTreeTabs.switchPanelOnScroll, true);
     }
   }
 
@@ -7292,25 +7926,43 @@
       outline: "none!important"
     });
 
+    let clearOnClick = function(aEvent) {
+      if (aEvent.target.closest("input") == null || aEvent.target.closest("input") !== input) {
+        finishEdit();
+      }
+    }
+
+    document.addEventListener("mousedown", clearOnClick);
+
+    addInputListeners(input, finishEdit, replaceInputWithNew, finishEdit);
+
     function replaceInputWithNew() {
-      tabPanelName.innerText = panel.label;
+
+      if (window.nativeTreeTabs.selectedPanel === panel) {
+        tabPanelName.innerText = panel.label;
+      } else {
+        tabPanelName.innerText = window.nativeTreeTabs.selectedPanel.label;
+      }
+
       let tabContextMenupopup = document.getElementById("tab-context-panel-actions");
       let p = tabContextMenupopup.querySelector("#moveTo-panel-" + panel.id.toString());
+
       if (p) {
         p.setAttribute("label", "" + panel.label);
       }
+
       input.parentNode.replaceChild(tabPanelName, input);
       updateCountInMenu(panel);
       window.nativeTreeTabs.replaceTabsPanelLabel(panel);
+      document.removeEventListener("mousedown", clearOnClick);
     }
 
     function finishEdit() {
       getNameFromInput(input, panel)
       replaceInputWithNew();
     }
-    addInputListeners(input, finishEdit, replaceInputWithNew, finishEdit);
-  }
 
+  }
 
   function menuItemRightClick(target, panel) {
     // let id = getClosest(target,"menuitem").getAttribute("panel-id").toString();
@@ -7338,6 +7990,17 @@
     });
     target.style.display = "none";
 
+    let clearOnClick = function(aEvent) {
+      if (aEvent.target.closest("input") == null || aEvent.target.closest("input") !== input) {
+        finishEdit();
+        closePopupAfter(menupopup);
+      }
+    }
+
+    document.addEventListener("mousedown", clearOnClick);
+
+    addInputListeners(input, finishEdit, replaceInputWithNew, escapeKey, menupopup);
+
     function replaceInputWithNew() {
       target.label = panel.label;
       target.style.display = "";
@@ -7355,18 +8018,20 @@
       }
       updateCountInMenu(panel);
       window.nativeTreeTabs.replaceTabsPanelLabel(panel);
+      document.removeEventListener("mousedown", clearOnClick);
     }
 
     function escapeKey() {
       target.style.display = "";
       input.parentNode.removeChild(input);
+      document.removeEventListener("mousedown", clearOnClick);
     }
 
     function finishEdit() {
       getNameFromInput(input, panel)
       replaceInputWithNew();
     }
-    addInputListeners(input, finishEdit, replaceInputWithNew, escapeKey, menupopup);
+
   }
 
   function menuItemClick(aEvent, panel, target) {
@@ -7416,6 +8081,18 @@
       outline: null
     });
 
+    let clearOnClick = function(aEvent) {
+      if (aEvent.target.closest("input") == null || aEvent.target.closest("input") !== input) {
+        finishEdit();
+        closePopupAfter(menupopup);
+      }
+    }
+    document.addEventListener("mousedown", clearOnClick);
+
+    addInputListeners(input, finishEdit, () => {
+      input.parentNode.removeChild(input)
+    }, lostFocus, menupopup);
+
     function lostFocus() {
       let name = input.value.trim();
       if (!name) {
@@ -7424,6 +8101,7 @@
       }
       input.parentNode.removeChild(input);
       window.nativeTreeTabs.tabPanelOpen(null, name)
+      document.removeEventListener("mousedown", clearOnClick);
     }
 
     function finishEdit() {
@@ -7435,11 +8113,9 @@
       let newPanel = window.nativeTreeTabs.tabPanelOpen(null, name);
       //add a pref to not show popup?
       nativeTreeTabs.setIconAndColorPopup.initPanelWithIcon(newPanel);
+      document.removeEventListener("mousedown", clearOnClick);
     }
 
-    addInputListeners(input, finishEdit, () => {
-      input.parentNode.removeChild(input)
-    }, lostFocus, menupopup);
   }
 
   function addNewPanelInMenu(panel, checkIt = false) {
@@ -7595,6 +8271,10 @@
     return item;
   }
 
+/************************************************************/
+/*************    Extra Features segment        *************/
+/************************************************************/
+
   function nestTabs(label) {
     // Context tab (tab right clicked) 
     let contextTab = nativeTreeTabs.contextTab;
@@ -7655,7 +8335,7 @@
 
     // Tabs that will be direct children
     // (depth level == Nest tab depth level + 1)
-    let tabsToMove = new Array();
+    let tabsToMove = [];
 
     tabs.forEach(function(aTab) {
       // tabs are in top down order by default
@@ -7757,8 +8437,7 @@
   }
 
   function addNestTabsInTabContextMenu() {
-
-    let elementsCreated = new Array();
+    let elementsCreated = [];
     //Create popup
     function createMiniPopup(id, label, doneAction) {
       let popup = document.createXULElement("panel");
@@ -8078,115 +8757,12 @@
     return elementsCreated;
   }
 
-  function addMoveToPanelMenuInTabContextMenu() {
-    let tabContextMenu = document.getElementById("tabContextMenu");
-    if (!tabContextMenu) return;
-
-    let elementsCreated = new Array();
-
-    let submenu = document.createXULElement("menu");
-    elementsCreated.push(submenu);
-    submenu.setAttribute("id", "moveTopanel-tab-submenu");
-    submenu.setAttribute("custom-context-item", "");
-    try {
-      if (TabContextMenu.MENU_SECTIONS) {
-        if (!TabContextMenu.MENU_SECTIONS.classic.tabContextMenu[0].items.includes(("#" + submenu.id)))
-          TabContextMenu.MENU_SECTIONS.classic.tabContextMenu[0].items.splice(2, 0, ("#" + submenu.id));
-        if (!TabContextMenu.MENU_SECTIONS.altstructure.tabContextMenu[2].items.includes(("#" + submenu.id)))
-          TabContextMenu.MENU_SECTIONS.altstructure.tabContextMenu[2].items.splice(1, 0, ("#" + submenu.id));
-      }
-    } catch (error) {
-      console.error(error);
-    }
-    submenu.setAttribute("label", "Move to Panel...");
-    submenu.setAttribute("accesskey", "a");
-
-    let menupopup = document.createXULElement("menupopup");
-    elementsCreated.push(menupopup);
-    menupopup.setAttribute("id", "tab-context-panel-actions");
-    addMenuItem(menupopup, "Create New Panel", (aTab, aEvent) => {
-      let forceShow = (aEvent.ctrlKey) ? true : false;
-      let tabs = (multiSelected(TabContextMenu.contextTab)) ?
-        gBrowser.selectedTabs : [TabContextMenu.contextTab];
-      let newPanel = window.nativeTreeTabs.tabPanelOpen(tabs, null, null, forceShow);
-      gBrowser.clearMultiSelectedTabs();
-      panelNameRightClick();
-      nativeTreeTabs.setIconAndColorPopup.initPanelWithIcon(newPanel);
-    }, false, "tab-context-create-new-panel");
-    //Insert before tab Group entry
-    submenu.appendChild(menupopup);
-
-    let context_moveTabToGroup = document.getElementById("context_moveTabToGroup");
-    if (context_moveTabToGroup) {
-      tabContextMenu.insertBefore(submenu, context_moveTabToGroup.nextSibling);
-    }
-
-    let tabGroupMoveToWindow = document.getElementById("tabGroupEditor_moveGroupToNewWindow");
-    if (tabGroupMoveToWindow) {
-      let tabGroupMoveToPanel = document.createXULElement("menu");
-      elementsCreated.push(tabGroupMoveToPanel);
-      tabGroupMoveToPanel.setAttribute("id", "moveTopanel-tabgroup-submenu");
-      tabGroupMoveToPanel.setAttribute("class", "subviewbutton");
-      tabGroupMoveToPanel.setAttribute("label", "Move to Panel...");
-      tabGroupMoveToPanel.setAttribute("accesskey", "a");
-
-      let groupSubPopup = document.createXULElement("menupopup");
-      elementsCreated.push(groupSubPopup);
-      groupSubPopup.setAttribute("id", "tabgroup-context-panel-actions");
-      addMenuItem(groupSubPopup, "Create New Panel", (aTab, aEvent) => {
-        let forceShow = (aEvent.ctrlKey) ? true : false;
-        let group = gBrowser.tabGroupMenu.activeGroup.tabs.slice();
-        group.forEach(function(tab) {
-          skipNextMoveCheck(tab);
-        });
-        let panelIndex, groupOpen;
-        let newPanel = window.nativeTreeTabs.tabPanelOpen(group, null, null, forceShow, panelIndex = null, groupOpen = true);
-        group.forEach(function(tab) {
-          removeSkipNextMoveCheck(tab);
-        });
-        setTimeout(() => {
-          gBrowser.tabGroupMenu.close();
-        }, 30);
-        panelNameRightClick();
-        nativeTreeTabs.setIconAndColorPopup.initPanelWithIcon(newPanel);
-      }, false, "tab-context-create-new-panel");
-
-      groupSubPopup.addEventListener("popupshowing", function(aEvent) {
-        while (groupSubPopup.childNodes.length > 1) {
-          groupSubPopup.removeChild(groupSubPopup.lastChild);
-        }
-        window.nativeTreeTabs.tabPanels.forEach(function(panel) {
-          let item = addMenuItem(groupSubPopup, "" + panel.label, (aTab, aEvent) => {
-            let forceShow = (aEvent.ctrlKey) ? true : false;
-            let group = gBrowser.tabGroupMenu.activeGroup.tabs.slice();
-            group.forEach(function(tab) {
-              skipNextMoveCheck(tab);
-            });
-            window.nativeTreeTabs.moveTabsToPanel(group, panel, forceShow, true);
-            group.forEach(function(tab) {
-              removeSkipNextMoveCheck(tab);
-            });
-            setTimeout(() => {
-              gBrowser.tabGroupMenu.close();
-            }, 30);
-          }, false, "moveTo-panel-" + panel.id.toString());
-          if (panel === window.nativeTreeTabs.selectedPanel) {
-            item.disabled = true;
-          }
-        });
-      }, true);
-      tabGroupMoveToPanel.appendChild(groupSubPopup);
-      tabGroupMoveToWindow.parentNode.insertBefore(tabGroupMoveToPanel, tabGroupMoveToWindow);
-    }
-    return elementsCreated;
-  }
-
   function searchTabs() {
     gTabsPanel.searchTabs();
   }
 
   function addNTTSidebarHeader() {
-    let elementsCreated = new Array();
+    let elementsCreated = [];
     let mainDiv = document.createElement("div");
     mainDiv.setAttribute("id", "NTT-header");
     elementsCreated.push(mainDiv);
@@ -8224,7 +8800,7 @@
   }
 
   function addTabPanelButton(mainDiv) {
-    let elementsCreated = new Array();
+    let elementsCreated = [];
     //Add new tab context menu option
     let contextElements = addMoveToPanelMenuInTabContextMenu();
     elementsCreated.push(...contextElements);
@@ -8446,11 +9022,11 @@
     let handleMouseMove = function(aEvent) {
       if (isDragging && draggedItem) {
         helddown++;
-        let itemSibilings = Array.from(panelMenuMainDiv.querySelectorAll("#tab-panels-menupopup-view > menuitem:not(.dragging)"));
-        let nextItem = itemSibilings.find((sibiling) => {
+        let itemSiblings = Array.from(panelMenuMainDiv.querySelectorAll("#tab-panels-menupopup-view > menuitem:not(.dragging)"));
+        let nextItem = itemSiblings.find((sibling) => {
           return (
             aEvent.clientY - panelMenuMainDiv.getBoundingClientRect().top <=
-            sibiling.offsetTop + sibiling.offsetHeight / 2
+            sibling.offsetTop + sibling.offsetHeight / 2
           );
         });
         if (previousNextitem) {
@@ -8482,11 +9058,11 @@
         }
         if (dragStartPos != dragEndPos) {
           let nextItem;
-          let itemSibilings = panelMenuMainDiv.querySelectorAll("#tab-panels-menupopup-view > menuitem:not(.dragging)");
-          itemSibilings.forEach((sibiling) => {
-            sibiling.style.marginTop = "";
-            if (sibiling.previousSibling === draggedItem) {
-              nextItem = sibiling;
+          let itemSiblings = panelMenuMainDiv.querySelectorAll("#tab-panels-menupopup-view > menuitem:not(.dragging)");
+          itemSiblings.forEach((sibling) => {
+            sibling.style.marginTop = "";
+            if (sibling.previousSibling === draggedItem) {
+              nextItem = sibling;
             }
           });
           if (nextItem == null) {
@@ -8554,10 +9130,113 @@
     return [elementsCreated, style];
   }
 
+  function addMoveToPanelMenuInTabContextMenu() {
+    let tabContextMenu = document.getElementById("tabContextMenu");
+    if (!tabContextMenu) return;
+
+    let elementsCreated = [];
+
+    let submenu = document.createXULElement("menu");
+    elementsCreated.push(submenu);
+    submenu.setAttribute("id", "moveTopanel-tab-submenu");
+    submenu.setAttribute("custom-context-item", "");
+    try {
+      if (TabContextMenu.MENU_SECTIONS) {
+        if (!TabContextMenu.MENU_SECTIONS.classic.tabContextMenu[0].items.includes(("#" + submenu.id)))
+          TabContextMenu.MENU_SECTIONS.classic.tabContextMenu[0].items.splice(2, 0, ("#" + submenu.id));
+        if (!TabContextMenu.MENU_SECTIONS.altstructure.tabContextMenu[2].items.includes(("#" + submenu.id)))
+          TabContextMenu.MENU_SECTIONS.altstructure.tabContextMenu[2].items.splice(1, 0, ("#" + submenu.id));
+      }
+    } catch (error) {
+      console.error(error);
+    }
+    submenu.setAttribute("label", "Move to Panel...");
+    submenu.setAttribute("accesskey", "a");
+
+    let menupopup = document.createXULElement("menupopup");
+    elementsCreated.push(menupopup);
+    menupopup.setAttribute("id", "tab-context-panel-actions");
+    addMenuItem(menupopup, "Create New Panel", (aTab, aEvent) => {
+      let forceShow = true;
+      let tabs = (multiSelected(TabContextMenu.contextTab)) ?
+        gBrowser.selectedTabs : [TabContextMenu.contextTab];
+      let newPanel = window.nativeTreeTabs.tabPanelOpen(tabs, null, null, forceShow);
+      gBrowser.clearMultiSelectedTabs();
+      panelNameRightClick();
+      nativeTreeTabs.setIconAndColorPopup.initPanelWithIcon(newPanel);
+    }, false, "tab-context-create-new-panel");
+    //Insert before tab Group entry
+    submenu.appendChild(menupopup);
+
+    let context_moveTabToGroup = document.getElementById("context_moveTabToGroup");
+    if (context_moveTabToGroup) {
+      tabContextMenu.insertBefore(submenu, context_moveTabToGroup.nextSibling);
+    }
+
+    let tabGroupMoveToWindow = document.getElementById("tabGroupEditor_moveGroupToNewWindow");
+    if (tabGroupMoveToWindow) {
+      let tabGroupMoveToPanel = document.createXULElement("menu");
+      elementsCreated.push(tabGroupMoveToPanel);
+      tabGroupMoveToPanel.setAttribute("id", "moveTopanel-tabgroup-submenu");
+      tabGroupMoveToPanel.setAttribute("class", "subviewbutton");
+      tabGroupMoveToPanel.setAttribute("label", "Move to Panel...");
+      tabGroupMoveToPanel.setAttribute("accesskey", "a");
+
+      let groupSubPopup = document.createXULElement("menupopup");
+      elementsCreated.push(groupSubPopup);
+      groupSubPopup.setAttribute("id", "tabgroup-context-panel-actions");
+      addMenuItem(groupSubPopup, "Create New Panel", (aTab, aEvent) => {
+        let forceShow = (aEvent.ctrlKey) ? true : false;
+        let group = gBrowser.tabGroupMenu.activeGroup.tabs.slice();
+        group.forEach(function(tab) {
+          skipNextMoveCheck(tab);
+        });
+        let panelIndex, groupOpen;
+        let newPanel = window.nativeTreeTabs.tabPanelOpen(group, null, null, forceShow, panelIndex = null, groupOpen = true);
+        group.forEach(function(tab) {
+          removeSkipNextMoveCheck(tab);
+        });
+        setTimeout(() => {
+          gBrowser.tabGroupMenu.close();
+        }, 30);
+        panelNameRightClick();
+        nativeTreeTabs.setIconAndColorPopup.initPanelWithIcon(newPanel);
+      }, false, "tab-context-create-new-panel");
+
+      groupSubPopup.addEventListener("popupshowing", function(aEvent) {
+        while (groupSubPopup.childNodes.length > 1) {
+          groupSubPopup.removeChild(groupSubPopup.lastChild);
+        }
+        window.nativeTreeTabs.tabPanels.forEach(function(panel) {
+          let item = addMenuItem(groupSubPopup, "" + panel.label, (aTab, aEvent) => {
+            let forceShow = (aEvent.ctrlKey) ? true : false;
+            let group = gBrowser.tabGroupMenu.activeGroup.tabs.slice();
+            group.forEach(function(tab) {
+              skipNextMoveCheck(tab);
+            });
+            window.nativeTreeTabs.moveTabsToPanel(group, panel, forceShow, true);
+            group.forEach(function(tab) {
+              removeSkipNextMoveCheck(tab);
+            });
+            setTimeout(() => {
+              gBrowser.tabGroupMenu.close();
+            }, 30);
+          }, false, "moveTo-panel-" + panel.id.toString());
+          if (panel === window.nativeTreeTabs.selectedPanel) {
+            item.disabled = true;
+          }
+        });
+      }, true);
+      tabGroupMoveToPanel.appendChild(groupSubPopup);
+      tabGroupMoveToWindow.parentNode.insertBefore(tabGroupMoveToPanel, tabGroupMoveToWindow);
+    }
+    return elementsCreated;
+  }
+
   function addTabPanelIconSetterAndTabColorPicker() {
     //create the popup to select icon for a Tab Panel
     // or custom colors for a tab
-    let elementsCreated = new Array();
+    let elementsCreated = [];
     const ICONS = [
          "barbell", "bike", "book", "briefcase", "canvas", "craft", "default-favicon", "diamond", "flower", "folder", "hammer", "heart", "heart-rate", "history", "leaf", "lightbulb", "makeup", "message", "musical-note", "palette", "paw-print", "plane", "present", "shopping", "soccer", "sparkle-single", "star", "video-game-controller"
     ];
@@ -8720,132 +9399,7 @@
       });
     }
     // ---------- Color picker section ----------
-    // ---------- helpers ----------
-    function parseColor(color, context = document.documentElement) {
-      const hex = resolveToHex(color, context);
-      const hsl = hexToHsl(hex.slice(0, 7));
-      return {
-        hex,
-        h: hsl.h,
-        s: hsl.s,
-        l: hsl.l,
-      };
-    }
 
-    function hslToHex(h, s, l, a = 1) {
-      s /= 100;
-      l /= 100;
-      const k = n => (n + h / 30) % 12;
-      const sat = s * Math.min(l, 1 - l);
-      const f = n =>
-        l - sat * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
-      const toHex = x =>
-        Math.round(x * 255)
-        .toString(16)
-        .padStart(2, "0");
-      const aa = Math.round(Math.max(0, Math.min(1, a)) * 255)
-        .toString(16)
-        .padStart(2, "0");
-      return `#${toHex(f(0))}${toHex(f(8))}${toHex(f(4))}${aa}`;
-    }
-
-    function resolveToHex(color, context = document.documentElement) {
-      if (!color || typeof color !== "string") return "#0a84ffcc";
-      color = color.trim();
-
-      // Already hex?
-      // #RGB
-      if (/^#[0-9a-f]{3}$/i.test(color)) {
-        color =
-          "#" +
-          color[1] + color[1] +
-          color[2] + color[2] +
-          color[3] + color[3] +
-          "ff";
-        return color.toLowerCase();
-      }
-      // #RRGGBB
-      if (/^#[0-9a-f]{6}$/i.test(color)) {
-        return (color + "ff").toLowerCase();
-      }
-      // #RRGGBBAA
-      if (/^#[0-9a-f]{8}$/i.test(color)) {
-        return color.toLowerCase();
-      }
-
-      // Let the engine resolve named colors, rgb(), hsl(), var(--...), etc.
-      // named / rgb / rgba / hsl / var(...)
-      let el = document.createElement("div");
-      el.style.color = color;
-      context.appendChild(el);
-      const computed = getComputedStyle(el).color;
-      el.remove();
-
-      const match = computed.match(
-        /rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)(?:[\s,/]+([\d.]+%?))?\s*\)/i
-      );
-      if (!match) return "#0a84ffcc";
-
-      const toHex = n => Number(n).toString(16).padStart(2, "0");
-      let a = 1;
-      if (match[4] != null) {
-        a = match[4].endsWith("%") ?
-          parseFloat(match[4]) / 100 :
-          parseFloat(match[4]);
-        if (Number.isNaN(a)) a = 1;
-      }
-      const aa = Math.round(Math.max(0, Math.min(1, a)) * 255)
-        .toString(16)
-        .padStart(2, "0");
-      return `#${toHex(match[1])}${toHex(match[2])}${toHex(match[3])}${aa}`;
-    }
-
-    function hexToHsl(hex) {
-      hex = resolveToHex(hex).slice(1, 7);
-
-      const r = parseInt(hex.substring(0, 2), 16) / 255;
-      const g = parseInt(hex.substring(2, 4), 16) / 255;
-      const b = parseInt(hex.substring(4, 6), 16) / 255;
-
-      const max = Math.max(r, g, b);
-      const min = Math.min(r, g, b);
-      let h, s, l = (max + min) / 2;
-      if (max === min) {
-        h = s = 0;
-      } else {
-        const d = max - min;
-        s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-        switch (max) {
-          case r:
-            h = (g - b) / d + (g < b ? 6 : 0);
-            break;
-          case g:
-            h = (b - r) / d + 2;
-            break;
-          case b:
-            h = (r - g) / d + 4;
-            break;
-        }
-        h /= 6;
-      }
-      return {
-        h: Math.round(h * 360),
-        s: Math.round(s * 100),
-        l: Math.round(l * 100),
-      };
-    }
-
-    function isDarkTheme() {
-      const t = getPref("browser.theme.toolbar-theme");
-      if (t === 0) return true;
-      if (t === 1) return false;
-      return window.matchMedia("(prefers-color-scheme: dark)").matches;
-    }
-
-    function alphaFromHex(hex) {
-      hex = resolveToHex(hex);
-      return parseInt(hex.slice(7, 9), 16) / 255;
-    }
     let currentHue = 210;
     let currentSat = 90;
     let currentLight = 55;
@@ -8909,13 +9463,17 @@
         let l = p.l;
         if (target === "text") {
           if (darkTheme) {
-            // prefer lighter text on dark UI
-            if (p.s === 0) l = Math.min(100, Math.max(l, 70));
-            else l = Math.min(100, Math.max(48, l));
+            if (p.s === 0) {
+              l = Math.min(100, Math.max(l, 70));
+            } else {
+              l = Math.min(100, Math.max(48, l));
+            }
           } else {
-            // prefer darker text on light UI
-            if (p.s === 0) l = Math.max(0, Math.min(l, 35));
-            else l = Math.max(0, Math.min(42, l));
+            if (p.s === 0) {
+              l = Math.max(0, Math.min(l, 35));
+            } else {
+              l = Math.max(0, Math.min(42, l));
+            }
           }
         } else {
           l = (target != null) ?
@@ -9291,13 +9849,9 @@
       return hslToHex(hue, saturation, mid);
     }
 
-    const randomInRange = function(min, max) {
-      return Math.floor(Math.random() * (max - min + 1)) + min;
-    }
-
     function getNotUsedIcon(type) {
       const randN = randomInRange(0, ICONS_LENGTH - 1);
-      let alreadyIncluded = new Array();
+      let alreadyIncluded = [];
 
       if (type == "TabPanel") {
         let panelsWithIcons = nativeTreeTabs.tabPanels.filter(p => p.icon != null);
@@ -9516,6 +10070,18 @@
     }
   }
 
+  function colorizeTabsByDomain(enable) {
+    if (enable && window.nativeTreeTabs._initialized) {
+      if (nativeTreeTabs.generatedColors == null || nativeTreeTabs.generatedColors.length == 0) {
+        // color gen hasn't run
+        nativeTreeTabs.generateColorsForAutoColorize();
+      }
+      gBrowser.tabs.forEach((tab) => {
+        window.nativeTreeTabs.autoColorizeTabByDomain(tab);
+      });
+    }
+  }
+
   function sidebarExpandToggle(toggle) {
     if (typeof SidebarController._state.updateVisibility == "function") {
       SidebarController._state.updateVisibility(false, toggle);
@@ -9540,7 +10106,6 @@
     }
   }
 
-
   function clearAlwaysOnTab(aTab) {
     //remove the tab browser panel attributes
     removeTabBrowserAlwaysOn(aTab)
@@ -9562,25 +10127,6 @@
     });
     if (tabs.length > 0)
       return tabs[0];
-  }
-
-  function findLastAccessedInTree(aTab) {
-    let treeDepth = getTreeDepth(aTab);
-    let nextTab = getNextTab(aTab);
-    let currentBest = (nextTab) ? nextTab.getAttribute("tree-id") : null;
-    let currentBestTab;
-    while (nextTab) {
-      let nextTabTreeDepth = getTreeDepth(nextTab);
-      if (nextTabTreeDepth == null || nextTabTreeDepth <= treeDepth) {
-        break;
-      }
-      if (nextTab.getAttribute("tree-id") >= currentBest && tabVisible(nextTab) && unloadedCheck(nextTab) && !nextTab.hasAttribute("tabPanel-hidden")) {
-        currentBest = nextTab.getAttribute("tree-id");
-        currentBestTab = nextTab;
-      }
-      nextTab = getNextTab(nextTab);
-    }
-    return currentBestTab;
   }
 
   function panelAlwaysOnTabToggle() {
@@ -9662,7 +10208,7 @@
   function initAlwaysDisplayTab() {
     //Have a tab always side by side with the active/selected tab
 
-    let elementsCreated = new Array();
+    let elementsCreated = [];
 
     //Trick the browser to see the tabs with the "alwaysOn"
     // attribute as splitview tabs, so the always displayed
@@ -11782,7 +12328,7 @@
           while (itemsMenu.childNodes.length > 0) {
             itemsMenu.removeChild(itemsMenu.lastChild);
           }
-          for (var i = 0; i < order.length; i++) {
+          for (let i = 0; i < order.length; i++) {
             let index = parseInt(order[i], 10);
             let item = options.find(option => option.value == index);
             if (item) {
@@ -11862,11 +12408,11 @@
           if (isDragging && draggedItem) {
             helddown++;
             draggedItem.style.top = (containerOffsetY - (clientTop - aEvent.clientY)) + "px";
-            let itemSibilings = Array.from(itemsMenu.querySelectorAll(".ntt-list-item:not(.dragging)"));
-            let nextItem = itemSibilings.find((sibiling) => {
+            let itemSiblings = Array.from(itemsMenu.querySelectorAll(".ntt-list-item:not(.dragging)"));
+            let nextItem = itemSiblings.find((sibling) => {
               return (
                 aEvent.clientY - itemsMenu.getBoundingClientRect().top <=
-                sibiling.offsetTop + sibiling.offsetHeight / 2
+                sibling.offsetTop + sibling.offsetHeight / 2
               );
             });
             if (previousNextitem) {
@@ -11899,11 +12445,11 @@
 
             if (dragStartPos != dragEndPos) {
               let nextItem;
-              let itemSibilings = itemsMenu.querySelectorAll("menuitem:not(.dragging)");
-              itemSibilings.forEach((sibiling) => {
-                sibiling.style.marginTop = "";
-                if (sibiling.previousSibling === draggedItem)
-                  nextItem = sibiling;
+              let itemSiblings = itemsMenu.querySelectorAll("menuitem:not(.dragging)");
+              itemSiblings.forEach((sibling) => {
+                sibling.style.marginTop = "";
+                if (sibling.previousSibling === draggedItem)
+                  nextItem = sibling;
               });
               updatePref();
             }
@@ -11944,7 +12490,7 @@
         selectBox.setAttribute("class", "ntt-select");
         selectBox.setAttribute("label", label);
 
-        for (var i = 0; i < options.length; i++) {
+        for (let i = 0; i < options.length; i++) {
           let emptyOption = doc.createElement("option");
           emptyOption.setAttribute("value", options[i].value);
           emptyOption.setAttribute("label", options[i].label);
@@ -12040,7 +12586,6 @@
 
         content.appendChild(listContainer);
         content.appendChild(addBtn);
-
         section.appendChild(header);
         createSliderInput("treeTabs.style.customColorIntensity", {
           min: 1,
@@ -12048,6 +12593,7 @@
           max: 100
         }, "Color Intensity:", section);
         createCheckBox("treeTabs.style.colorPerUsercontextId", "Container coloring", section);
+        createCheckBox("treeTabs.style.colorAutoPerDomain", "Auto-color (when no rule exists)", section);
 
         section.appendChild(content);
         container.appendChild(section);
@@ -12230,7 +12776,10 @@
         let rules = [];
         try {
           rules = JSON.parse(rulesStr);
-        } catch (e) {}
+        } catch (error) {
+          console.error(error);
+          return;
+        }
 
         if (rules == null || rules.length === 0) {
           // Add one empty row by default
@@ -12364,6 +12913,7 @@
       }, "Child counter size:", extra);
       createCheckBox("treeTabs.style.customText", "Tab text styling", extra);
       let customTabBackground = createCheckBox("treeTabs.style.customBackground", "Tab background styling", extra);
+      createCheckBox("treeTabs.style.fadeSessionRestoredTabs", "Fade session restored tabs", extra);
       createCheckBox("treeTabs.style.customSelectedTabStyle", "Style selected tab", extra, customTabBackground);
       createCheckBox("treeTabs.style.panelHeaderTabCounter", "Active Panel tab counter", extra);
       createCheckBox("treeTabs.style.groupTabCounter", "Group tab counter", extra);
@@ -12387,7 +12937,7 @@
         label: "Proton",
         value: 5
     }], "number", extra);
-      createSelectBox("treeTabs.style.twistyStyle", "Collapsed tree root tab style", [{
+      createSelectBox("treeTabs.style.twistyStyle", "Collapsed tree counter style", [{
         label: "Left",
         value: 0
     }, {
@@ -12500,6 +13050,9 @@
             border-bottom:none!important;
           }
           moz-fieldset[section-disabled] .ntt-checkbox:not(:first-child,[label="Enable automatic updates"]){
+            display:none!important;
+          }
+          moz-fieldset[section-disabled] #domain-rules-section{
             display:none!important;
           }
           moz-fieldset[section-disabled] .ntt-input{
@@ -13119,10 +13672,6 @@
     // Unregister old style if it exists
     if (window.nativeTreeTabs._domainColorStyle) {
       styleSvc.unregisterSheet(window.nativeTreeTabs._domainColorStyle[0], window.nativeTreeTabs._domainColorStyle[1]);
-      let index = window.nativeTreeTabs.customStyle.indexOf(window.nativeTreeTabs._domainColorStyle);
-      if (index > -1) {
-        window.nativeTreeTabs.customStyle.splice(index, 1);
-      }
       window.nativeTreeTabs._domainColorStyle = null;
     }
 
@@ -13131,7 +13680,7 @@
       let rules = [];
       try {
         rules = JSON.parse(rulesStr);
-      } catch (e) {
+      } catch (error) {
         rules = [];
       }
 
@@ -13428,18 +13977,20 @@
 
   function loadNTTstyle(perToolbarHeight = null) {
 
-    let rootTabTopMargin = nativeTreeTabs.checkOrSetPref("treeTabs.rootTabTopMargin", "10");
-    let branchTabTopMargin = nativeTreeTabs.checkOrSetPref("treeTabs.branchTabTopMargin", "4");
-    let labelFontSize = nativeTreeTabs.checkOrSetPref("treeTabs.labelFontSize", "13.4");
-    let tabBorderRadius = nativeTreeTabs.checkOrSetPref("treeTabs.tabBorderRadius", tryToGetComputedStyle(document.querySelector(["tab"]), '--tab-border-radius', 8));
-    let tabHeight = nativeTreeTabs.checkOrSetPref("treeTabs.tabHeight", "30");
-    let tabIconStart = nativeTreeTabs.checkOrSetPref("treeTabs.style.tabIconStart", 2);
-    let tabLeftRightPadding = nativeTreeTabs.checkOrSetPref("treeTabs.style.tabLeftRightPadding", 7);
-    let pinnedTabWidth = nativeTreeTabs.checkOrSetPref("treeTabs.style.pinnedTabWidth", 40);
-    let childCounterSize = nativeTreeTabs.checkOrSetPref("treeTabs.style.childCounterSize", 13);
-    let customColorIntensity = nativeTreeTabs.checkOrSetPref("treeTabs.style.customColorIntensity", 18);
-    let customColorIntensityLight = Math.min(100, parseInt(customColorIntensity, 10) * 1.4 + 10);
-    let customColorIntensityBorder = Math.min(100, parseInt(customColorIntensity, 10) * 1.5 + 30);
+    const rootTabTopMargin = nativeTreeTabs.checkOrSetPref("treeTabs.rootTabTopMargin", "10");
+    const branchTabTopMargin = nativeTreeTabs.checkOrSetPref("treeTabs.branchTabTopMargin", "4");
+    const labelFontSize = nativeTreeTabs.checkOrSetPref("treeTabs.labelFontSize", "13.4");
+    const tabBorderRadius = nativeTreeTabs.checkOrSetPref("treeTabs.tabBorderRadius", tryToGetComputedStyle(document.querySelector(["tab"]), '--tab-border-radius', 8));
+    const tabHeight = nativeTreeTabs.checkOrSetPref("treeTabs.tabHeight", "30");
+    const tabIconStart = nativeTreeTabs.checkOrSetPref("treeTabs.style.tabIconStart", 2);
+    const tabLeftRightPadding = nativeTreeTabs.checkOrSetPref("treeTabs.style.tabLeftRightPadding", 7);
+    const pinnedTabWidth = nativeTreeTabs.checkOrSetPref("treeTabs.style.pinnedTabWidth", 40);
+    const childCounterSize = nativeTreeTabs.checkOrSetPref("treeTabs.style.childCounterSize", 13);
+    const customColorIntensity = parseInt(nativeTreeTabs.checkOrSetPref("treeTabs.style.customColorIntensity", 18), 10);
+    // const customColorIntensityLight = Math.min(100,customColorIntensity * 1.4 + 10);
+    const customColorIntensityLight = Math.min(100, 10 * customColorIntensity ** (0.50));
+    const customColorIntensityAuto = Math.min(100, 6 * customColorIntensity ** (0.50));
+    const customColorIntensityBorder = Math.min(100, customColorIntensity * 1.5 + 30);
 
     if (perToolbarHeight == null || isNaN(perToolbarHeight)) {
       const perToolbar = document.getElementById("PersonalToolbar");
@@ -13710,7 +14261,7 @@
             filter: brightness(1) opacity(1);
         }
         70% {
-            filter: brightness(1.5) opacity(1);
+            filter: brightness(1.4) opacity(1);
         }
         100% {
             filter: brightness(1) opacity(1);
@@ -14517,7 +15068,7 @@
             color: white;
         }
         .tab-label:not([selected]) {
-            color: color-mix( in srgb, var(--identity-icon-color, rgba(140, 120, 140)) 15%, rgb(230, 230, 230, 0.95));
+            color: color-mix( in srgb, var(--identity-icon-color, rgba(150, 140, 170)) 10%, rgb(230, 230, 230, 0.97));
         }
       }
       .tab-content:not([selected]) {
@@ -14556,14 +15107,18 @@
     }
     @media -moz-pref("treeTabs.style.customBackground") {
       @media (prefers-color-scheme: dark) {
-        #vertical-tabs tab:not([selected],[hidden-child],[tabPanel-hidden],[nestTab],[customColor]) .tab-background {
-          --bg-var1:  color-mix(in srgb, var(--tree-domain-color) 5%, color-mix(in srgb, var(--tree-domain-color) ${customColorIntensity}%, rgba(70, 70, 70, 0.1)));
+        #vertical-tabs tab:not([selected],[multiselected],[hidden-child],[tabPanel-hidden],[nestTab],[customColor]) .tab-background {
+          --bg-var1:  color-mix(in srgb, var(--tree-domain-color) 5%, color-mix(in srgb, var(--tree-domain-color) ${customColorIntensityAuto}%, rgba(70, 70, 70, 0.1)));
           // --bg-var1: color-mix(in srgb, var(--tree-domain-color) ${customColorIntensity}%, rgba(100, 100, 100, 0.005));
           @media -moz-pref("treeTabs.style.colorPerUsercontextId") {
-            --bg-var2: color-mix(in srgb,  color-mix( in srgb,  var(--identity-icon-color) 60%, black ) ${customColorIntensity}%, rgba(100, 100, 100, 0.005));
+            --bg-var2: color-mix(in srgb,  color-mix( in srgb,  var(--identity-icon-color) 60%, black ) ${customColorIntensityLight}%, rgba(100, 100, 100, 0.005));
           }
-          --bg-var3: color-mix(in srgb,  color-mix( in srgb,  currentColor 40%, black ) 18%, rgba(100, 100, 100, 0.005));
-          background-color: var( --bg-var1, var(--bg-var2 , var(--bg-var3)))!important;
+          @media -moz-pref("treeTabs.style.colorAutoPerDomain") {
+            --bg-var3:  color-mix(in srgb, var(--tree-auto-domain-color) ${customColorIntensityAuto}%, rgba(70, 70, 70, 0.1));
+            // --bg-var3:  color-mix(in srgb, color-mix( in srgb,  var(--tree-auto-domain-color) 60%, black ) 5%, color-mix(in srgb, var(--tree-auto-domain-color) ${customColorIntensity}%, rgba(70, 70, 70, 0.1)));
+          }
+          --bg-var4: color-mix(in srgb,  color-mix( in srgb,  currentColor 40%, black ) 18%, rgba(100, 100, 100, 0.005));
+          background-color: var( --bg-var1, var(--bg-var2 , var(--bg-var3, var(--bg-var4))))!important;
           border: 1px solid rgba(55, 55, 55, 0.3);
           border-color: color-mix( in srgb, color-mix( in srgb, var( --tree-domain-border-color, var(--tree-domain-color, var(--identity-icon-color, rgba(140, 120, 140)))) 15%, rgba(200, 200, 200, 0)) 90%, color-mix(in srgb, silver 15%, transparent))!important;
           backdrop-filter: blur(5px);
@@ -14600,13 +15155,16 @@
       }
 
       @media (prefers-color-scheme: light) {
-        #vertical-tabs tab:not([selected],[hidden-child],[tabPanel-hidden],[nestTab],[customColor]) .tab-background {
+        #vertical-tabs tab:not([selected],[multiselected],[hidden-child],[tabPanel-hidden],[nestTab],[customColor]) .tab-background {
           --bg-var1:  color-mix(in srgb, var(--tree-domain-color) ${customColorIntensityLight}%, rgba(232, 232, 232, 0.01));
           @media -moz-pref("treeTabs.style.colorPerUsercontextId") {
             --bg-var2: color-mix(in srgb,  color-mix( in srgb,  var(--identity-icon-color) 70%, white ) ${customColorIntensityLight}%, rgba(250, 250, 250, 0.005));
           }
-          --bg-var3: color-mix(in srgb,  color-mix( in srgb,  currentColor 40%, white ) 4%, rgba(250, 250, 250, 0.005));
-          background-color: var( --bg-var1, var(--bg-var2 , var(--bg-var3)))!important;
+          @media -moz-pref("treeTabs.style.colorAutoPerDomain") {
+            --bg-var3:  color-mix(in srgb, var(--tree-auto-domain-color) ${customColorIntensityLight}%, rgba(232, 232, 232, 0.01));
+          }
+          --bg-var4: color-mix(in srgb,  color-mix( in srgb,  currentColor 40%, white ) 4%, rgba(250, 250, 250, 0.005));
+          background-color: var( --bg-var1, var(--bg-var2 , var(--bg-var3, var(--bg-var4))))!important;
           backdrop-filter: blur(5px);
           border: 1px solid rgba(55, 55, 55, 0.3);
           border-color: color-mix( in srgb, color-mix( in srgb, var( --tree-domain-border-color, var(--tree-domain-color, var(--identity-icon-color, rgba(20, 20, 20)))) 15%, rgba(200, 200, 200, 0)) 20%, color-mix(in srgb, silver 45%, transparent))!important;
@@ -14770,15 +15328,16 @@
       }
     }
     /*Styles unloaded tab from previous Session */  
-    tab[pending]:not([nestTab],[pinned]) {
-      opacity: 0.8!important;
-      font-style: italic!important;
+    @media -moz-pref("treeTabs.style.fadeSessionRestoredTabs") {
+      tab[pending]:not([nestTab],[pinned]) {
+        opacity: 0.8!important;
+        font-style: italic!important;
+      }
+      tab[pending]:not([nestTab],[pinned]) .tab-icon-image {
+        opacity: 1!important;
+        filter: grayscale(0.3) brightness(0.8)!important;
+      }
     }
-    tab[pending]:not([nestTab],[pinned]) .tab-icon-image {
-      opacity: 1!important;
-      filter: grayscale(0.3) brightness(0.8)!important;
-    }
-
     /* Adds margin when tab-scrollbox is overflow */
     #tabbrowser-arrowscrollbox[orient="vertical"] {
       & > #tabbrowser-arrowscrollbox-periphery {
@@ -14939,7 +15498,7 @@
         :root[uidensity="touch"] {
           --extra-margin: 8px;
         }
-        :root:root:not(:has(#notifications-toolbar notification-message)){
+        :root:has(#tabbrowser-tabs[orient="vertical"]):not(:has(#notifications-toolbar notification-message)){
           body:has(#PersonalToolbar:not([collapsed])){
             #navigator-toolbox{
               z-index: 3!important;
