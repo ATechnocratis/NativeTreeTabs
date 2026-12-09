@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           Native Tree Tabs
-// @version        0.4.7.0
+// @version        0.4.8.0
 // @supports       153+
 // @branch         main
 // ==/UserScript==
@@ -68,7 +68,6 @@
     allowHoverTabsClear: true,
     previousSelectedTab: [],
     selectedTab: null,
-    clickedActiveTab: null,
     contextTab: null,
     contextTabs: null,
     setIconAndColorPopup: {
@@ -98,6 +97,9 @@
       value: true
     },
     lockCtrlTabInPanel: {
+      value: true
+    },
+    noSwitchOnTabDrag: {
       value: true
     },
     switchSelectedOnClick: {
@@ -246,7 +248,7 @@
         this.customStyle.push(loadNTTstyle());
       }
 
-      // domain based tab colors
+      // domain based tab colors custom rules
       updateDomainColorRulesStyle();
 
       //add keyboard shortcuts
@@ -423,6 +425,9 @@
       let newDomain = setDomainAttr(aTab);
       if (this.autoColorTabs.value && newDomain != null && oldDomain != newDomain) {
         this.autoColorizeTabByDomain(aTab, newDomain);
+        if (aTab.pinned) {
+          setCustomTabValue(aTab, "lastDomain", newDomain);
+        }
       }
     },
 
@@ -488,7 +493,7 @@
           break;
         }
         case "TabUnpinned": {
-          this.tabUnpinned(aEvent.target, aEvent);
+          this.tabUnpinned(aEvent.target);
           break;
         }
         case "TabGroupUngroup": {
@@ -949,6 +954,11 @@
 
       if (aTab.splitview) {
         aTab = aTab.splitview;
+      }
+      if (aTab.hasAttribute("nestTab") && aTab.hasAttribute("twisted-root") && gBrowser.selectedTab.hasAttribute("hidden-child")) {
+        // end of nest drag, make sure selected Tab is not hidden
+        gBrowser.selectedTab.removeAttribute("hidden-child");
+        deleteCustomTabValue(gBrowser.selectedTab, "hidden-child");
       }
 
       let previousTab = aTab.previousSibling;
@@ -1636,10 +1646,22 @@
       if (aEvent.button !== 0 || aEvent.ctrlKey || aEvent.shiftKey || aEvent.altKey || aEvent.metaKey) {
         return;
       }
-      let aTab = getClosest(aEvent.target, ".tabbrowser-tab");
-      if (!aTab) return;
+
+      //Ignore clicks on buttons
+      if (getClosest(aEvent.target, '.tab-audio-button, .tab-close-button, .tab-note-icon,.tab-media-button, [role="button"]')) {
+        return;
+      }
+
+      const aTab = getClosest(aEvent.target, ".tabbrowser-tab");
+      if (!aTab) {
+        return;
+      }
+
+      const mouseDownTime = performance.now();
+      let toReturn = false;
+
       if (getClosest(aEvent.target, ".tab-icon-stack") && SidebarController._sidebarMain.expanded) {
-        //Makes favicon/twisty click to not select tab
+        //Makes favicon/twisty click to not activate tab
         // (if not ancestor)
         let nextTab = getNextTab(aTab);
         if (aTab.splitview) {
@@ -1648,57 +1670,64 @@
           nextTab = getNextTab(aTab.splitview);
         }
         if (nextTab && getTreeDepth(nextTab) > getTreeDepth(aTab) && !checkIfIsAncestor(gBrowser.selectedTab, aTab)) {
-          // aEvent.preventDefault();
           aEvent.stopPropagation();
-          return;
+          toReturn = true;
         }
       }
-      if (aTab.hasAttribute("nestTab")) {
-        //make nest tabs unselectable 
-        function protectSelection() {
-          if (gBrowser.selectedTab && gBrowser.selectedTab.hasAttribute("nestTab")) {
-            if (nativeTreeTabs.selectedTab.hasAttribute("hidden-child") && nativeTreeTabs.selectedTab.getAttribute("hidden-child-rootID") == aTab.getAttribute("tree-id")) {
-              gBrowser.selectedTab.setAttribute("skipUntwist", "");
-            }
-            let pSTab = nativeTreeTabs.selectedTab;
-            if (window.gBrowser.tabs.includes(pSTab) && pSTab.closing == false) {
-              gBrowser.selectedTab = pSTab;
-            }
-          }
+
+      // normally this is only for non-selected tabs
+      // selected tab is passed for the flip active on click 
+      this.allowDraggingWithoutActivatingTabs(aTab, toReturn, mouseDownTime);
+
+    },
+
+    allowDraggingWithoutActivatingTabs: function(aTab, toReturn, mouseDownTime) {
+
+      if (!aTab.selected&&this.noSwitchOnTabDrag.value) {
+        aTab._unselectable = true;
+      }
+      const wasActive = aTab.selected;
+
+      const originalSelectedTab = gBrowser.selectedTab;
+      let mouseMoveDistance = 0;
+      let released = false;
+
+      // document is used instead of tab 
+      // to catch splitview events too
+      document.addEventListener("mousemove", handleMouseMove, true);
+      document.addEventListener("mouseup", handleMouseUp, true);
+      document.addEventListener("dragend", handleMouseUp, true);
+
+      function handleMouseMove(aEvent) {
+        if (!released) {
+          mouseMoveDistance++;
         }
+      }
 
-        let originalSelectedTab = gBrowser.selectedTab;
-
-        protectSelection();
-
-        const revertInterval = setInterval(protectSelection, 10);
-
-        let released = false;
-
-        const handleMouseUp = () => {
-          if (released) {
-            return;
+      function handleMouseUp(aEvent) {
+        delete aTab._unselectable;
+        if (!toReturn && !released) {
+          if (aEvent.type == "mouseup") {
+            if (wasActive) {
+              nativeTreeTabs.previousSwitch(aEvent);
+            } else if(nativeTreeTabs.noSwitchOnTabDrag.value){
+              gBrowser.selectedTab = aTab;
+            }
+          } else if (nativeTreeTabs.noSwitchOnTabDrag.value){
+            const mouseUpTime = performance.now() - mouseDownTime;
+            if (mouseMoveDistance == null) {
+              mouseMoveDistance = 0;
+            }
+            if ((mouseUpTime < 100 && mouseMoveDistance < 5) || (mouseMoveDistance < 3 && mouseUpTime < 150)) {
+              gBrowser.selectedTab = aTab;
+            }
           }
-          released = true;
-          document.removeEventListener("mouseup", handleMouseUp, {
-            once: true
-          });
-          clearInterval(revertInterval);
-        };
-        document.addEventListener("mouseup", handleMouseUp, {
-          once: true
-        });
-
-        setTimeout(() => {
-          // Fallback if mouseup never fires
-          if (!released) {
-            handleMouseUp();
-          }
-        }, 10000);
-
-        return;
-      } else {
-        this.clickedActiveTab = aTab && aTab.selected ? aTab : null;
+          mouseMoveDistance = null;
+        }
+        released = true;
+        document.removeEventListener("mousemove", handleMouseMove, true);
+        document.removeEventListener("mouseup", handleMouseUp, true);
+        document.removeEventListener("dragend", handleMouseUp, true);
       }
     },
 
@@ -1804,7 +1833,6 @@
         }
         document.removeEventListener("mouseup", forceClear, true);
         document.removeEventListener("dragend", forceClear, true);
-
       }
 
       let handleMouseUp = function(aEvent) {
@@ -1888,10 +1916,10 @@
       document.addEventListener("click", clearOnClick);
 
     },
+
     flipActive: function(aTab = null) {
       if (aTab == null) {
         aTab = window.gBrowser.selectedTab;
-        nativeTreeTabs.clickedActiveTab = aTab;
       }
       let source;
       let pSTab;
@@ -1917,14 +1945,12 @@
         }
       }
 
-      if (!aTab || aTab !== nativeTreeTabs.clickedActiveTab || !aTab.selected ||
+      if (!aTab || !aTab.selected ||
         pSTab == null || pSTab === aTab || pSTab.closing) {
 
-        nativeTreeTabs.clickedActiveTab = null;
         return;
       }
       gBrowser.selectedTab = pSTab;
-      nativeTreeTabs.clickedActiveTab = null;
     },
 
     previousSwitch: function(aEvent) {
@@ -1934,12 +1960,6 @@
       }
       //only on left click (with no modifiers)
       if (aEvent.button !== 0 || aEvent.ctrlKey || aEvent.shiftKey || aEvent.altKey || aEvent.metaKey) {
-        nativeTreeTabs.clickedActiveTab = null;
-        return;
-      }
-      //mouseddown on (truly) selected tab
-      if (!nativeTreeTabs.clickedActiveTab) {
-        nativeTreeTabs.clickedActiveTab = null;
         return;
       }
 
@@ -1959,7 +1979,7 @@
         nativeTreeTabs.flipActive(aTab);
     },
 
-    tabUnpinned: function(aTab, aEvent) {
+    tabUnpinned: function(aTab) {
       //Tab will be move to top
       // Panel position might mismatch
       let nextTab = getNextTab(aTab);
@@ -1987,26 +2007,7 @@
       setupDynamicWatcher(aTab, '_nttInitialized', initiallizedTabSelected, [aTab], this);
 
       function initiallizedTabSelected(aTab) {
-        // don't allow nest tabs to be selected
-        if (aTab && (aTab.hasAttribute("nestTab") || getCustomTabValue(aTab, "nestTab") != "")) {
-          if (nativeTreeTabs.selectedTab.hasAttribute("hidden-child") && nativeTreeTabs.selectedTab.getAttribute("hidden-child-rootID") == aTab.getAttribute("tree-id")) {
-            aTab.setAttribute("skipUntwist", "");
-          }
-          let pSTab = nativeTreeTabs.selectedTab;
-          while (pSTab.hasAttribute("nestTab")) {
-            pSTab = nativeTreeTabs.previousSelectedTab.pop();
-          }
-          if (window.gBrowser.tabs.includes(pSTab) && pSTab.closing == false) {
-            if (!pSTab.splitview) {
-              gBrowser.selectedTab = pSTab;
-            } else {
-              setTimeout(() => {
-                gBrowser.selectedTab = pSTab;
-              }, 10);
-            }
-          }
-          return;
-        }
+
         //nested tabs hidden children might be show => hide it
         if (this.selectedTab && this.selectedTab != aTab && this.selectedTab.hasAttribute("hidden-child-rootID") && !this.selectedTab.hasAttribute("hidden-child")) {
           this.selectedTab.setAttribute("hidden-child", true);
@@ -2038,13 +2039,8 @@
               this.previousSelectedTab = this.previousSelectedTab.slice(1);
             }
           }
-          if (this.selectedTab != null) {
-            this.selectedTab.removeEventListener("click", this.previousSwitch, true);
-          }
           this.selectedTab = aTab;
         }
-
-        aTab.addEventListener("click", this.previousSwitch, true);
 
         //Hidden tab selected unravel root
         if (aTab.hasAttribute("hidden-child")) {
@@ -2524,7 +2520,6 @@
       if (closeButton != null) {
         closeButton.removeEventListener("click", this, true);
       }
-      aTab.removeEventListener("click", this.previousSwitch, true);
       if (aTab.hasAttribute("nestTab"))
         aTab.removeEventListener("click", this.nestClick);
     },
@@ -2625,6 +2620,14 @@
       if (this.autoColorTabs.value) {
         setTimeout(() => {
           try {
+            if (aTab.pinned && domain == "about:blank") {
+              const savedDomain = getCustomTabValue(aTab, "lastDomain");
+              if (savedDomain != null && savedDomain != "") {
+                aTab._currentDomain = savedDomain;
+                aTab.setAttribute("domain", aTab._currentDomain);
+                domain = savedDomain;
+              }
+            }
             this.autoColorizeTabByDomain(aTab, domain);
           } catch {}
         }, 0);
@@ -2906,9 +2909,9 @@
         }
         if (name == "treeTabs.enabled") {
           let enabled = getPref("treeTabs.enabled");
-          if (enabled == true && nativeTreeTabs._initialized == false) {
+          if (enabled == true && nativeTreeTabs._initialized === false) {
             nativeTreeTabs.init();
-          } else if (enabled == false && nativeTreeTabs._initialized == true) {
+          } else if (enabled == false && nativeTreeTabs._initialized === true) {
             nativeTreeTabs.uninit();
           }
           return;
@@ -2981,6 +2984,7 @@
         childList: false,
         attributes: true,
       });
+      this.observersList.push(tabObserver);
     },
 
     updateShortCut: function(customVar, keyVal) {
@@ -3008,7 +3012,7 @@
       }
     },
 
-    observeTopic: function(topic, customVar = null, setValue = null, valueCheck = null, valueCheckArgs = null) {
+    observeTopic: function(topic, customVar = null, setValue = null, valueCheck = null, valueCheckArgs = null, runOnEnableOnInit = true) {
       let topicValue = getPref(topic);
       if (customVar != null) {
         if (topicValue != null) {
@@ -3028,7 +3032,7 @@
             this.updateShortCut(customVar, setValue);
           }
         }
-        if (customVar.hasOwnProperty('onEnable') && topicValue != false &&
+        if (customVar.hasOwnProperty('onEnable') && topicValue != false && runOnEnableOnInit &&
           (topicValue == true || setValue == true)) {
           setTimeout(() => {
             customVar.onEnable.call(this, true);
@@ -3136,6 +3140,7 @@
       }
 
       this.observeTopic("treeTabs.behavior.lockCtrlTabInPanel", this.lockCtrlTabInPanel, this.lockCtrlTabInPanel.value);
+      this.observeTopic("treeTabs.behavior.noSwitchOnTabDrag", this.noSwitchOnTabDrag, this.noSwitchOnTabDrag.value);
       this.observeTopic("treeTabs.behavior.switchSelectedOnClick", this.switchSelectedOnClick, this.switchSelectedOnClick.value);
       this.observeTopic("treeTabs.behavior.switchSelectedOnClickStayOnPanel", this.switchSelectedOnClickStayOnPanel, this.switchSelectedOnClickStayOnPanel.value);
       this.observeTopic("treeTabs.behavior.hopOverUnloadedTabs", this.hopOverUnloadedTabs, this.hopOverUnloadedTabs.value);
@@ -3166,6 +3171,7 @@
       this.observeTopic("treeTabs.style.tabIconStart");
       this.observeTopic("treeTabs.style.pinnedTabWidth");
       this.observeTopic("treeTabs.style.childCounterSize");
+      this.observeTopic("treeTabs.style.treeIndentation");
       this.observeTopic("treeTabs.style.collapsedChildrenCounter", null, true, isBoolean, true);
       this.observeTopic("treeTabs.style.customText", null, true, isBoolean, true);
       this.observeTopic("treeTabs.style.customBackground", null, true, isBoolean, true);
@@ -3174,10 +3180,12 @@
       this.observeTopic("treeTabs.style.groupTabCounter", null, true, isBoolean, true);
       this.observeTopic("treeTabs.style.bookmarksToolbarReposition", null, true, isBoolean, true);
       this.observeTopic("treeTabs.style.colorPerUsercontextId", null, true, isBoolean, true);
-      this.observeTopic("treeTabs.style.colorAutoPerDomain", this.autoColorTabs, this.autoColorTabs.value, isBoolean, false);
+      let runOnEnableOnInit;
+      this.observeTopic("treeTabs.style.colorAutoPerDomain", this.autoColorTabs, this.autoColorTabs.value, isBoolean, false, runOnEnableOnInit = false);
       this.observeTopic("treeTabs.style.domainColorRules");
       this.observeTopic("treeTabs.style.customColorIntensity");
       this.observeTopic("treeTabs.style.fadeSessionRestoredTabs", null, true, isBoolean, true);
+
 
       let colorGenParams = JSON.stringify({
         // how many hue degrees between generated
@@ -3462,12 +3470,12 @@
                   }
                 } else if (val === 4) {
                   possibleSwitch = getTabByDirection(aTab, -1);
-                  if (possibleSwitch != null) {
+                  if (possibleSwitch != null && unloadedCheck(possibleSwitch) && tabVisibleNoNest(possibleSwitch)) {
                     return possibleSwitch;
                   }
                 } else if (val === 5) {
                   possibleSwitch = getTabByDirection(aTab, 1);
-                  if (possibleSwitch != null) {
+                  if (possibleSwitch != null && unloadedCheck(possibleSwitch) && tabVisibleNoNest(possibleSwitch)) {
                     return possibleSwitch;
                   }
                 } else if (val === 6 || val === 7) {
@@ -3476,7 +3484,7 @@
                   while (source.length > 0 && (pSTab == null || pSTab === aTab || !window.gBrowser.tabs.includes(pSTab))) {
                     pSTab = source.pop();
                   }
-                  if (pSTab && pSTab != aTab && !pSTab.closing) {
+                  if (pSTab && pSTab != aTab && !pSTab.closing && unloadedCheck(possibleSwitch) && tabVisibleNoNest(possibleSwitch)) {
                     return pSTab;
                   }
                 } else if (val === 8) {
@@ -3524,12 +3532,29 @@
                 if (nativeTreeTabs.previousSelectedPanel != null && nativeTreeTabs.tabPanels.includes(nativeTreeTabs.previousSelectedPanel)) {
                   // focus previous active Panel (if existing)
                   toShow = nativeTreeTabs.previousSelectedPanel;
-                } else if (nativeTreeTabs.tabPanels.length > 0) {
+                } else if (nativeTreeTabs.tabPanels.length > 1) {
                   // focus previous in array or first one
-                  let possibleIndex = removedPanelIndex - 1;
+                  let possibleIndex = nativeTreeTabs.tabPanels.indexOf(nativeTreeTabs.selectedPanel) - 1;
                   // (only no-negative check is actually necessary)
                   possibleIndex = (possibleIndex >= 0 && possibleIndex < nativeTreeTabs.tabPanels.length) ? possibleIndex : 0;
                   toShow = nativeTreeTabs.tabPanels[possibleIndex];
+                } else {
+                  if (gBrowser.tabs.length == 2) {
+                    let otherTab = gBrowser.tabs.filter(tab => tab != aTab)[0];
+                    // worst case (only a Nest no parent tab open?)
+                    // open a new tab
+                    if (otherTab.hasAttribute("nestTab")) {
+                      let tab = window.gBrowser.addTab(
+                        window.BROWSER_NEW_TAB_URL, {
+                          triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+                        }
+                      );
+                      if (!tab) {
+                        throw new Error("Could not open new tab.");
+                      }
+                      gBrowser.selectedTab = tab;
+                    }
+                  }
                 }
                 if (toShow != null) {
                   nativeTreeTabs.tabPanelShow(toShow);
@@ -3620,6 +3645,11 @@
             moveTabsAccordingToTheirPanelIndex(getPreviousTab(aTab), [aTab], aTabTabPanelId, aTabTabPanelIndex);
           }
           removeSkipNextMoveCheck(aTab);
+
+          if (aTab._currentDomain != null && aTab._currentDomain != "about:blank") {
+            setCustomTabValue(aTab, "lastDomain", aTab._currentDomain);
+          }
+
           return toReturn;
         } catch (error) {
           console.error(error);
@@ -3698,6 +3728,8 @@
           }
         });
       }
+      // make activating a tab group to not select
+      // the nest tab at top if it exists
       let groupProto = customElements.get("tab-group").prototype;
       groupProto.select = function() {
         this.collapsed = false;
@@ -4602,6 +4634,33 @@
           }
         };
       }
+
+      // Don't allow selecting Nest Tabs
+      // Allow dragging without selecting tabs
+      const gBrowserTabContainerProto = Object.getPrototypeOf(gBrowser.tabContainer);
+      const gBrowserTabContainerProtoProto = Object.getPrototypeOf(gBrowserTabContainerProto);
+      const selectedTabOriginalDesc = Object.getOwnPropertyDescriptor(gBrowserTabContainerProtoProto, "selectedItem");
+      
+      if (!selectedTabOriginalDesc) {
+        console.error("selectedItem is not a setter on gBrowser.tabContainer");
+      } else {
+        const selectedTabOriginalGet = selectedTabOriginalDesc.get;
+        const selectedTabOriginalSet = selectedTabOriginalDesc.set;
+        Object.defineProperty(gBrowser.tabContainer, "selectedItem", {
+          configurable: true,
+          enumerable: true,
+          get() {
+            return selectedTabOriginalGet.call(this);
+          },
+          set(val) {
+            if (isTab(val) && (val._unselectable || val.hasAttribute("nestTab")) && gBrowser.tabs.length > 1 && nativeTreeTabs._initialized) {
+              return;
+            }
+            return selectedTabOriginalSet.call(this, val);
+          }
+        });
+      }
+
     },
 
     addTabGroupCreateListeners: function() {
@@ -7841,12 +7900,14 @@
     }, 10);
   }
 
-  function addInputListeners(input, enterAction, escapeAction, blurAction, popup = null) {
+  function addInputListeners(input, enterAction, escapeAction, blurAction, closeOnEnter = true, popup = null) {
 
     input.addEventListener("keydown", (aEvent) => {
       if (aEvent.key === "Enter") {
         enterAction();
-        closePopupAfter(popup);
+        if (closeOnEnter) {
+          closePopupAfter(popup);
+        }
       } else if (aEvent.key === "Escape") {
         escapeAction();
         closePopupAfter(popup);
@@ -7904,7 +7965,7 @@
     }
   }
 
-  function panelNameRightClick() {
+  function panelHeaderRename() {
     let tabPanelName = document.querySelector('#tab-panels-name');
     if (!tabPanelName) {
       return;
@@ -7934,9 +7995,12 @@
 
     document.addEventListener("mousedown", clearOnClick);
 
-    addInputListeners(input, finishEdit, replaceInputWithNew, finishEdit);
+    let closeOnEnter;
+    addInputListeners(input, finishEdit, replaceInputWithNew, finishEdit, closeOnEnter = true);
 
     function replaceInputWithNew() {
+
+      document.removeEventListener("mousedown", clearOnClick);
 
       if (window.nativeTreeTabs.selectedPanel === panel) {
         tabPanelName.innerText = panel.label;
@@ -7954,7 +8018,6 @@
       input.parentNode.replaceChild(tabPanelName, input);
       updateCountInMenu(panel);
       window.nativeTreeTabs.replaceTabsPanelLabel(panel);
-      document.removeEventListener("mousedown", clearOnClick);
     }
 
     function finishEdit() {
@@ -7964,7 +8027,7 @@
 
   }
 
-  function menuItemRightClick(target, panel) {
+  function menuItemPanelRename(target, panel) {
     // let id = getClosest(target,"menuitem").getAttribute("panel-id").toString();
     // let panel = nativeTreeTabs.tabPanels.find(x => x.id.toString() == id);
     let popupView = document.getElementById('tab-panels-menupopup-view');
@@ -7993,15 +8056,16 @@
     let clearOnClick = function(aEvent) {
       if (aEvent.target.closest("input") == null || aEvent.target.closest("input") !== input) {
         finishEdit();
-        closePopupAfter(menupopup);
       }
     }
 
     document.addEventListener("mousedown", clearOnClick);
 
-    addInputListeners(input, finishEdit, replaceInputWithNew, escapeKey, menupopup);
+    let closeOnEnter;
+    addInputListeners(input, finishEdit, replaceInputWithNew, escapeKey, closeOnEnter = false, menupopup, );
 
     function replaceInputWithNew() {
+      document.removeEventListener("mousedown", clearOnClick);
       target.label = panel.label;
       target.style.display = "";
       let tabContextMenupopup = document.getElementById("tab-context-panel-actions");
@@ -8018,13 +8082,12 @@
       }
       updateCountInMenu(panel);
       window.nativeTreeTabs.replaceTabsPanelLabel(panel);
-      document.removeEventListener("mousedown", clearOnClick);
     }
 
     function escapeKey() {
+      document.removeEventListener("mousedown", clearOnClick);
       target.style.display = "";
       input.parentNode.removeChild(input);
-      document.removeEventListener("mousedown", clearOnClick);
     }
 
     function finishEdit() {
@@ -8089,11 +8152,14 @@
     }
     document.addEventListener("mousedown", clearOnClick);
 
+    let closeOnEnter;
+
     addInputListeners(input, finishEdit, () => {
       input.parentNode.removeChild(input)
-    }, lostFocus, menupopup);
+    }, lostFocus, closeOnEnter = true, menupopup);
 
     function lostFocus() {
+      document.removeEventListener("mousedown", clearOnClick);
       let name = input.value.trim();
       if (!name) {
         input.parentNode.removeChild(input);
@@ -8101,10 +8167,10 @@
       }
       input.parentNode.removeChild(input);
       window.nativeTreeTabs.tabPanelOpen(null, name)
-      document.removeEventListener("mousedown", clearOnClick);
     }
 
     function finishEdit() {
+      document.removeEventListener("mousedown", clearOnClick);
       let name = input.value.trim();
       if (name === "") {
         name = null;
@@ -8113,7 +8179,6 @@
       let newPanel = window.nativeTreeTabs.tabPanelOpen(null, name);
       //add a pref to not show popup?
       nativeTreeTabs.setIconAndColorPopup.initPanelWithIcon(newPanel);
-      document.removeEventListener("mousedown", clearOnClick);
     }
 
   }
@@ -8284,7 +8349,7 @@
     let contextTabRoot = getRootTab(contextTab);
     let ancestorRoot = contextTabRoot;
 
-    while (ancestorRoot && tabs.include(ancestorRoot)) {
+    while (ancestorRoot && tabs.includes(ancestorRoot)) {
       //check if a tab to be nested, which is ancestor (root of root..)
       // exists => if so set it as the nest insertion index 
       contextTabRoot = ancestorRoot;
@@ -8297,7 +8362,7 @@
     // insertion position
     let tabIndex;
 
-    if (contextTabRoot) {
+    if (contextTabRoot && tabs.includes(contextTabRoot)) {
       // context tab ancestor exists
       // set it as new insertion position
       tabIndex = contextTabRoot;
@@ -8903,9 +8968,9 @@
     let contextMenuitemRename = addContextItem('Rename Panel', (aEvent) => {
       let contextElement = panelContext.contextElement;
       if (contextElement.tagName == "menuitem")
-        menuItemRightClick(panelContext.contextElement, panelContext.panel);
+        menuItemPanelRename(panelContext.contextElement, panelContext.panel);
       else {
-        panelNameRightClick(aEvent);
+        panelHeaderRename(aEvent);
       }
     });
     let contextMenuitemSetIcon = addContextItem("Set Icon", (aEvent) => {
@@ -8940,7 +9005,7 @@
       let forceShow;
       let newPanel = window.nativeTreeTabs.tabPanelOpen(null, null, null, forceShow = true);
       gBrowser.clearMultiSelectedTabs();
-      panelNameRightClick();
+      panelHeaderRename();
       nativeTreeTabs.setIconAndColorPopup.initPanelWithIcon(newPanel);
     }, true);
     addContextMenuSeperator(true);
@@ -9162,7 +9227,7 @@
         gBrowser.selectedTabs : [TabContextMenu.contextTab];
       let newPanel = window.nativeTreeTabs.tabPanelOpen(tabs, null, null, forceShow);
       gBrowser.clearMultiSelectedTabs();
-      panelNameRightClick();
+      panelHeaderRename();
       nativeTreeTabs.setIconAndColorPopup.initPanelWithIcon(newPanel);
     }, false, "tab-context-create-new-panel");
     //Insert before tab Group entry
@@ -9199,7 +9264,7 @@
         setTimeout(() => {
           gBrowser.tabGroupMenu.close();
         }, 30);
-        panelNameRightClick();
+        panelHeaderRename();
         nativeTreeTabs.setIconAndColorPopup.initPanelWithIcon(newPanel);
       }, false, "tab-context-create-new-panel");
 
@@ -10077,7 +10142,9 @@
         nativeTreeTabs.generateColorsForAutoColorize();
       }
       gBrowser.tabs.forEach((tab) => {
-        window.nativeTreeTabs.autoColorizeTabByDomain(tab);
+        if (tab._nttInitialized) {
+          window.nativeTreeTabs.autoColorizeTabByDomain(tab);
+        }
       });
     }
   }
@@ -11853,7 +11920,7 @@
         } else {
           element.removeAttribute("checked");
         }
-      } else if (element.tagName == "MOZ-SELECT" || element.tagName == "INPUT") {
+      } else if (element.tagName == "MOZ-SELECT" || element.tagName == "INPUT" || element.tagName == "OUTPUT") {
         element.value = prefValue;
       }
     },
@@ -11890,9 +11957,15 @@
             return;
           }
         }
-        let element = this.observersSet.get(name);
-        if (element != null) {
-          this.updateElement(element, name);
+        let elementOrArray = this.observersSet.get(name);
+        if (elementOrArray != null) {
+          if (Array.isArray(elementOrArray)) {
+            for (let i = elementOrArray.length - 1; i >= 0; i--) {
+              this.updateElement(elementOrArray[i], name);
+            }
+          } else {
+            this.updateElement(elementOrArray, name);
+          }
         }
       }
     },
@@ -12114,7 +12187,6 @@
             //check limits
             input.value = getPref(pref);
             output.value = input.value;
-
           } else {
             input.value = value;
             output.value = value;
@@ -12134,7 +12206,7 @@
           output.value = input.value;
         }
 
-        modifyCustomizePage.observeTopic(pref, input);
+        modifyCustomizePage.observeTopic(pref, [input, output]);
 
         let b3 = doc.createElement("button");
         b3.setAttribute("class", "extra-button restore-button");
@@ -12592,6 +12664,7 @@
           step: 1,
           max: 100
         }, "Color Intensity:", section);
+
         createCheckBox("treeTabs.style.colorPerUsercontextId", "Container coloring", section);
         createCheckBox("treeTabs.style.colorAutoPerDomain", "Auto-color (when no rule exists)", section);
 
@@ -12796,6 +12869,7 @@
       createCheckBox("treeTabs.behavior.hopOverCollapsedTabs", "Hop over collapsed tabs", extra);
       let n2 = createCheckBox("treeTabs.behavior.hopOverUnloadedTabs", "Hop over unloaded tabs", extra);
       createCheckBox("treeTabs.behavior.hopOverCollapsedTabsInlcudeRestored", "Include session restored tabs", extra, n2);
+      createCheckBox("treeTabs.behavior.noSwitchOnTabDrag", "Drag tabs without activating them", extra);
       let n1 = createCheckBox("treeTabs.behavior.switchSelectedOnClick", "Click active tab to switch to the last active tab", extra);
       createCheckBox("treeTabs.behavior.switchSelectedOnClickStayOnPanel", "Stay in Panel", extra, n1);
       createCheckBox("treeTabs.behavior.changePanelOnScroll", "Scroll Panel header to cycle between Panels", extra);
@@ -12911,6 +12985,11 @@
         step: 0.1,
         max: 16
       }, "Child counter size:", extra);
+      createSliderInput("treeTabs.style.treeIndentation", {
+        min: 0,
+        step: 1,
+        max: 100
+      }, "Tree Indentation :", extra);
       createCheckBox("treeTabs.style.customText", "Tab text styling", extra);
       let customTabBackground = createCheckBox("treeTabs.style.customBackground", "Tab background styling", extra);
       createCheckBox("treeTabs.style.fadeSessionRestoredTabs", "Fade session restored tabs", extra);
@@ -13977,6 +14056,7 @@
 
   function loadNTTstyle(perToolbarHeight = null) {
 
+    const treeIndentation = (nativeTreeTabs.checkOrSetPref("treeTabs.style.treeIndentation", "50")) / 5;
     const rootTabTopMargin = nativeTreeTabs.checkOrSetPref("treeTabs.rootTabTopMargin", "10");
     const branchTabTopMargin = nativeTreeTabs.checkOrSetPref("treeTabs.branchTabTopMargin", "4");
     const labelFontSize = nativeTreeTabs.checkOrSetPref("treeTabs.labelFontSize", "13.4");
@@ -14036,16 +14116,17 @@
     }
     #vertical-tabs {
      tab[tree-depth="0"] { --tab-indent: 0; }
-      tab[tree-depth="1"] { --tab-indent: 11; }
-      tab[tree-depth="2"] { --tab-indent: 21; }
-      tab[tree-depth="3"] { --tab-indent: 31; }
-      tab[tree-depth="4"] { --tab-indent: 41; }
-      tab[tree-depth="5"] { --tab-indent: 51; }
-      tab[tree-depth="6"] { --tab-indent: 61; }
-      tab[tree-depth="7"] { --tab-indent: 71; }
-      tab[tree-depth="8"] { --tab-indent: 81; }
-      tab[tree-depth="9"] { --tab-indent: 91; }
+      tab[tree-depth="1"] { --tab-indent: calc( 1 * ${treeIndentation} + 1 ); }
+      tab[tree-depth="2"] { --tab-indent: calc( 2 * ${treeIndentation} + 1 ); }
+      tab[tree-depth="3"] { --tab-indent: calc( 3 * ${treeIndentation} + 1 ); }
+      tab[tree-depth="4"] { --tab-indent: calc( 4 * ${treeIndentation} + 1 ); }
+      tab[tree-depth="5"] { --tab-indent: calc( 5 * ${treeIndentation} + 1 ); }
+      tab[tree-depth="6"] { --tab-indent: calc( 6 * ${treeIndentation} + 1 ); }
+      tab[tree-depth="7"] { --tab-indent: calc( 7 * ${treeIndentation} + 1 ); }
+      tab[tree-depth="8"] { --tab-indent: calc( 8 * ${treeIndentation} + 1 ); }
+      tab[tree-depth="9"] { --tab-indent: calc( 9 * ${treeIndentation} + 1 ); }
     }
+
     #tabbrowser-tabs[expanded] #tabbrowser-arrowscrollbox[orient="vertical"] tab-group  > tab,
     #tabbrowser-tabs[expanded] #tabbrowser-arrowscrollbox[orient="vertical"] > tab {
         max-width: calc(100% - var(--tab-indent))!important;
@@ -14062,15 +14143,15 @@
         
     #vertical-tabs{
       tab-split-view-wrapper:has(tab[tree-depth="0"]){ --tab-indent: 0; }
-      tab-split-view-wrapper:has(tab[tree-depth="1"]){ --tab-indent: 11; }
-      tab-split-view-wrapper:has(tab[tree-depth="2"]){ --tab-indent: 21; }
-      tab-split-view-wrapper:has(tab[tree-depth="3"]){ --tab-indent: 31; }
-      tab-split-view-wrapper:has(tab[tree-depth="4"]){ --tab-indent: 41; }
-      tab-split-view-wrapper:has(tab[tree-depth="5"]){ --tab-indent: 51; }
-      tab-split-view-wrapper:has(tab[tree-depth="6"]){ --tab-indent: 61; }
-      tab-split-view-wrapper:has(tab[tree-depth="7"]){ --tab-indent: 71; }
-      tab-split-view-wrapper:has(tab[tree-depth="8"]){ --tab-indent: 81; }
-      tab-split-view-wrapper:has(tab[tree-depth="9"]){ --tab-indent: 91; }
+      tab-split-view-wrapper:has(tab[tree-depth="1"]){ --tab-indent:calc( 1 * ${treeIndentation} + 1 ); }
+      tab-split-view-wrapper:has(tab[tree-depth="2"]){ --tab-indent:calc( 2 * ${treeIndentation} + 1 ); }
+      tab-split-view-wrapper:has(tab[tree-depth="3"]){ --tab-indent:calc( 3 * ${treeIndentation} + 1 ); }
+      tab-split-view-wrapper:has(tab[tree-depth="4"]){ --tab-indent:calc( 4 * ${treeIndentation} + 1 ); }
+      tab-split-view-wrapper:has(tab[tree-depth="5"]){ --tab-indent:calc( 5 * ${treeIndentation} + 1 ); }
+      tab-split-view-wrapper:has(tab[tree-depth="6"]){ --tab-indent:calc( 6 * ${treeIndentation} + 1 ); }
+      tab-split-view-wrapper:has(tab[tree-depth="7"]){ --tab-indent:calc( 7 * ${treeIndentation} + 1 ); }
+      tab-split-view-wrapper:has(tab[tree-depth="8"]){ --tab-indent:calc( 8 * ${treeIndentation} + 1 ); }
+      tab-split-view-wrapper:has(tab[tree-depth="9"]){ --tab-indent:calc( 9 * ${treeIndentation} + 1 ); }
     }
 
     #tabbrowser-tabs[expanded] #tabbrowser-arrowscrollbox[orient="vertical"] tab-split-view-wrapper{
@@ -14108,6 +14189,7 @@
         padding-block-start: 0!important;
         padding-block-end: 0!important;
     }
+
     #vertical-tabs #tabbrowser-tabs[expanded] tab:not(collapsed, [pinned], [hidden-child], [tabPanel-hidden],[tree-depth="0"]) {
         padding-top: var(--branch-tab-top-margin)!important;
     }
