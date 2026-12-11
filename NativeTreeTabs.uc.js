@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           Native Tree Tabs
-// @version        0.4.8.0
+// @version        0.4.8.1
 // @supports       153+
 // @branch         main
 // ==/UserScript==
@@ -1683,7 +1683,7 @@
 
     allowDraggingWithoutActivatingTabs: function(aTab, toReturn, mouseDownTime) {
 
-      if (!aTab.selected&&this.noSwitchOnTabDrag.value) {
+      if (!aTab.selected && this.noSwitchOnTabDrag.value) {
         aTab._unselectable = true;
       }
       const wasActive = aTab.selected;
@@ -1710,10 +1710,10 @@
           if (aEvent.type == "mouseup") {
             if (wasActive) {
               nativeTreeTabs.previousSwitch(aEvent);
-            } else if(nativeTreeTabs.noSwitchOnTabDrag.value){
+            } else if (nativeTreeTabs.noSwitchOnTabDrag.value) {
               gBrowser.selectedTab = aTab;
             }
-          } else if (nativeTreeTabs.noSwitchOnTabDrag.value){
+          } else if (nativeTreeTabs.noSwitchOnTabDrag.value) {
             const mouseUpTime = performance.now() - mouseDownTime;
             if (mouseMoveDistance == null) {
               mouseMoveDistance = 0;
@@ -4640,7 +4640,7 @@
       const gBrowserTabContainerProto = Object.getPrototypeOf(gBrowser.tabContainer);
       const gBrowserTabContainerProtoProto = Object.getPrototypeOf(gBrowserTabContainerProto);
       const selectedTabOriginalDesc = Object.getOwnPropertyDescriptor(gBrowserTabContainerProtoProto, "selectedItem");
-      
+
       if (!selectedTabOriginalDesc) {
         console.error("selectedItem is not a setter on gBrowser.tabContainer");
       } else {
@@ -12941,7 +12941,7 @@
       // createSelectBox("treeTabs.behavior.insertTabs", "Open tabs as",["First child","Last Child","Sibling",""] extra);
       createTitleDiv("Style options", null, extra);
       createNumberInputBox("treeTabs.tabHeight", {
-        min: 10,
+        min: 13,
         step: 1,
         max: 99
       }, "Tab height:", extra);
@@ -12989,7 +12989,7 @@
         min: 0,
         step: 1,
         max: 100
-      }, "Tree Indentation :", extra);
+      }, "Tree Indentation:", extra);
       createCheckBox("treeTabs.style.customText", "Tab text styling", extra);
       let customTabBackground = createCheckBox("treeTabs.style.customBackground", "Tab background styling", extra);
       createCheckBox("treeTabs.style.fadeSessionRestoredTabs", "Fade session restored tabs", extra);
@@ -13241,16 +13241,20 @@
             font-style: italic!important;
           }
           .ntt-input input[type="range"]{
+            margin-left:auto!important;
             min-width:50px;
+            min-width:calc( 100% - 80px)!important;
+            max-width:calc( 100% - 80px)!important;
           }
           .input-container:has(input[type="range"]){
-            max-width:calc( 100% - 120px)!important;
-            margin-right:8px;
             background-color:transparent;
             min-width:55%;
+            border:none;
           }
           .ntt-input .input-container output{
-            padding-inline:8px;
+            min-width:24px;
+            max-width:24px;
+            margin-left:6px;
           }
           .ntt-input button{
             background-color: rgba(0,0,0,0.2)!important;
@@ -13278,9 +13282,15 @@
             background-color: color-mix(in srgb, var(--button-background-color-active) 25%, transparent)!important;
             opacity:0.7;
           }
+          #domain-rules-section .ntt-input{
+            max-width:calc( 100% - 5px );
+          }
           .ntt-input .extra-button{
             order: 2;
             margin-left:5px;
+          }
+          .ntt-slider{
+            width: calc( 100% - 60px);
           }
           .ntt-input .restore-button{
             background-image: url("chrome://global/skin/icons/undo.svg")!important;
@@ -14059,15 +14069,14 @@
     const treeIndentation = (nativeTreeTabs.checkOrSetPref("treeTabs.style.treeIndentation", "50")) / 5;
     const rootTabTopMargin = nativeTreeTabs.checkOrSetPref("treeTabs.rootTabTopMargin", "10");
     const branchTabTopMargin = nativeTreeTabs.checkOrSetPref("treeTabs.branchTabTopMargin", "4");
-    const labelFontSize = nativeTreeTabs.checkOrSetPref("treeTabs.labelFontSize", "13.4");
     const tabBorderRadius = nativeTreeTabs.checkOrSetPref("treeTabs.tabBorderRadius", tryToGetComputedStyle(document.querySelector(["tab"]), '--tab-border-radius', 8));
     const tabHeight = nativeTreeTabs.checkOrSetPref("treeTabs.tabHeight", "30");
+    const labelFontSize = Math.min(tabHeight, nativeTreeTabs.checkOrSetPref("treeTabs.labelFontSize", "13.4"));
     const tabIconStart = nativeTreeTabs.checkOrSetPref("treeTabs.style.tabIconStart", 2);
     const tabLeftRightPadding = nativeTreeTabs.checkOrSetPref("treeTabs.style.tabLeftRightPadding", 7);
     const pinnedTabWidth = nativeTreeTabs.checkOrSetPref("treeTabs.style.pinnedTabWidth", 40);
-    const childCounterSize = nativeTreeTabs.checkOrSetPref("treeTabs.style.childCounterSize", 13);
+    const childCounterSize = Math.min(tabHeight - 1.5, nativeTreeTabs.checkOrSetPref("treeTabs.style.childCounterSize", 13));
     const customColorIntensity = parseInt(nativeTreeTabs.checkOrSetPref("treeTabs.style.customColorIntensity", 18), 10);
-    // const customColorIntensityLight = Math.min(100,customColorIntensity * 1.4 + 10);
     const customColorIntensityLight = Math.min(100, 10 * customColorIntensity ** (0.50));
     const customColorIntensityAuto = Math.min(100, 6 * customColorIntensity ** (0.50));
     const customColorIntensityBorder = Math.min(100, customColorIntensity * 1.5 + 30);
@@ -14087,6 +14096,21 @@
       closeButtonPadding = 1;
     else
       closeButtonPadding = 0;
+
+    let extraStyle = ``;
+
+    if (tabHeight < 21) {
+      extraStyle +=
+        `
+      .tab-content{
+        line-height:var(--tab-height)!important;
+        contain: unset!important;
+      }
+      .tab-label-container> .tab-label{
+        line-height:var(--tab-height)!important;
+      }
+      `
+    }
 
     let styleSvc = Cc["@mozilla.org/content/style-sheet-service;1"].getService(
       Ci.nsIStyleSheetService
@@ -14190,7 +14214,7 @@
         padding-block-end: 0!important;
     }
 
-    #vertical-tabs #tabbrowser-tabs[expanded] tab:not(collapsed, [pinned], [hidden-child], [tabPanel-hidden],[tree-depth="0"]) {
+    #vertical-tabs #tabbrowser-tabs[expanded] tab:not(collapsed, [pinned], [hidden-child], [tabPanel-hidden],[tree-depth="0"], tab-group[collapsed] tab) {
         padding-top: var(--branch-tab-top-margin)!important;
     }
     #vertical-tabs #tabbrowser-tabs:not([expanded]) tab:not(collapsed, [pinned], [hidden-child], [tabPanel-hidden],[tree-depth="0"]) {
@@ -14214,10 +14238,6 @@
       padding:0!important;
       margin-inline: 0!important;
     }
-    #tabbrowser-tabs[expanded] 
-    #tabbrowser-arrowscrollbox[orient="vertical"] tab-split-view-wrapper tab:not(collapsed, [pinned], [hidden-child], [tabPanel-hidden],[tree-depth="0"]){
-      margin-top: var(--branch-tab-top-margin)!important;
-    }
 
     #tabbrowser-arrowscrollbox[orient="vertical"] {
         /*TOP tab margin from top*/
@@ -14228,7 +14248,7 @@
         tab-group:not(:has(tab[tabPanel-hidden="true"])) + tab:not(collapsed, [pinned], [tabPanel-hidden], tab-group tab,tab-split-view-wrapper tab)[tree-depth="0"]{
           padding-top: var(--root-tab-top-margin)!important;
         }
-        tab:not(collapsed, [pinned], [tabPanel-hidden])[tree-depth="0"]~tab:not(collapsed, [pinned], [tabPanel-hidden],tab-split-view-wrapper tab)[tree-depth="0"] {
+        tab:not(collapsed, [pinned], [tabPanel-hidden])[tree-depth="0"]~tab:not(collapsed, [pinned], [tabPanel-hidden],tab-split-view-wrapper tab, tab-group[collapsed] tab)[tree-depth="0"] {
             padding-top: var(--root-tab-top-margin) !important;
         }
         tab-split-view-wrapper:not(:has(tab[tabPanel-hidden="true"])),
@@ -15007,7 +15027,7 @@
           --p: 3px;
           font-size: calc( 8px + var(--f))!important;
           margin-left: calc( 11px + var(--f)/2 + var(--p))!important;
-          margin-top: calc( 9px - var(--f))!important;
+          margin-top: calc( var(--tab-height)/3 - 1px - var(--f))!important;
       }
     }
     @media -moz-pref("treeTabs.style.twistyStyle",1),
@@ -15626,7 +15646,7 @@
         }
       }
     }
-    `;
+    ` + extraStyle;
     let styleURI = makeURI(
       `data:text/css;charset=UTF=8,${encodeURIComponent(customCSS)}`
     );
