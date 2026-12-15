@@ -4,32 +4,35 @@
    A script that extends the native vertical tabs. Adding the ability to adopt tree-like structure automatically and more.
 
 
-<img width="190" height="375" alt="light" src="https://github.com/user-attachments/assets/be94570d-1f5a-4f4d-9715-af2078db748b" />
-<img width="190" height="375" alt="colors" src="https://github.com/user-attachments/assets/966ebff1-02d9-4f66-b9aa-e225e61ff930" />
-<img width="190" height="375" alt="workspace" src="https://github.com/user-attachments/assets/248885f6-f58f-4362-b038-4f0f695b51da" />
-<img width="190" height="375" alt="hover" src="https://github.com/user-attachments/assets/5b81d95f-b24c-4118-8cb3-8161ac19e633" />
+<img  height="375" alt="Preview" src="https://github.com/user-attachments/assets/7a2fd28d-7416-4320-be73-062a59670a73" />
+
+<img height="375" alt="Styling" src="https://github.com/user-attachments/assets/a25dab58-1698-49b8-9744-f6b0953f83a5" />
+
+
 
 ## Features
 (click to expand)
 <details>
-<summary> <b> Fast & Lightweight & Native </b> </summary>
+<summary> <b> Fast & Lightweight </b> </summary>
 
  - Only extends the native tabs.
  - No recreation or extra resources.
  - Tab Groups support
  - Split views support
- - Keeps and extends the native tab context menu 
+ - Keeps and extends the native tab context menu
+ - Session Restore friendly
 </details >
 
 <details>
 <summary> <b> Tab Panels (Workspaces)</b></summary>
 
-- Organize tabs in Workspaces for even less clutter
+ - Organize tabs in Workspaces for even less clutter
  - Left click the Panel Header to open the Panel List
+ - Create or select another panel
  - Drag the listed panels to reorder them
- - Middle click the Panel Header/button to instantly open a new panel
- - Scroll on the Panel header/button to switch betweens the panels
- - Right click on the header or a Panel in the dropdown list to open the Panel Context Menu
+ - Middle click the header to instantly open a new panel
+ - Scroll on the header to switch between the panels
+ - Right click the header or a Panel in the dropdown list to open the Panel Context Menu
  - Rename the panel, set an icon, manage its tabs, expand/collapse its trees (`ctrl + click` to expand/collapse Tab Groups too) 
  - Move tabs between panels from the tab context menu (right click a tab)
  - Move a Tab Group in the Manage Group Popup(right click a Group label) or by multi-selecting all of its tabs
@@ -37,11 +40,14 @@
 
 <details>
 <summary> <b> Tree features </b></summary>
-
- - Middle click the close button to close the whole tree under a tab
- - Collapse a tree by clicking the parent favicon.
+ 
+ - Collapse/Expand a subtree by clicking the parent favicon.
+ - Right click a favicon to select a whole subtree.
+ - Middle click the close button to close a tab and the tree under it
  - Clicking the close button\middle click on a collapsed tree parent tab, will close the whole tree
  - Option to automatically collapse trees/groups in settings
+ - Hover a collapsed tree root to see a popup of the collapsed tabs
+ - Drag and drop support.
 </details>
 
 <details>
@@ -49,25 +55,15 @@
 
  - Right click a tab(s) and select `Nest tabs`
  - A new tree root will be created and all the selected tabs/trees will be under it
- - Nest tabs will collapsed/show the tree on click just like Tab Groups
+ - Nest tabs will collapsed the tree on click just like Tab Groups
  - Right click to rename them, change color or icon
 </details>
 
 <details>
 <summary> <b> Sidebar Expand on hover support</b></summary>
    
-  - Just enable the expand sidebar on hover option in Firefox sidebar settings.
+  - Just enable the expand sidebar on hover option in sidebar settings.
   - Or enable the window size mode aware, Smart sidebar resizer in the script settings.
-</details>
-
-<details>
-<summary> <b> Drag and drop support.</b></summary>
-
- - Drop on top of tab to set it as the parent
- - Drag next to tab to set as sibling
- - Drag between tabs to fit
- - Drag outside of tree
- - Children (descendants) follow parent tab
 </details>
 
 <details>
@@ -80,54 +76,61 @@
  - `Ctrl + Shift + F` to switch to previous active tab
  - `Ctrl + Shift + A` to make the active tab to Always Display
 
-- Modify/remove keyboard shortcuts on Sidebar Settings (Customize sidebar option)
+- Modify/remove keyboard shortcuts on the settings
 </details>
 
 <details>
-<summary> <b> Multiple tab select</b></summary>
+<summary> <b>Settings</b></summary>
 
-- Selecting multiple tabs with `shift/ctrl + click` is still possible (native FF feature)
-- Added ability to right click hold and hover over tabs to multi-select them as action target.
-</details>
-
-<details>
-<summary> <b> Session Restore friendly</b></summary>
-
- - Saves the tree structure and the Tab panels
- - *Enable the option to restore session from Firefox settings to not loose you organized structure and panels between restarts
-</details>
-
-<details>
-<summary> <b>Settings and Extras</b></summary>
-
- - [Open the Customize Sidebar settings](https://support.mozilla.org/en-US/kb/use-sidebar-access-tools-and-vertical-tabs#w_turn-on-vertical-tabs:~:text=Customize%20sidebar%20and%20vertical%20tabs,-After) and find the Tree Tabs section
- - Change tabs style and margins
+ - Open the <strong>Customize Sidebar</strong> settings* and find the Tree Tabs section
  - Change script/browser behavior
+ - Change style and margins
  - Modify/remove keyboard shortcuts
- - Enable extra functionalities:
- - Smart Sidebar resize based on window size mode(Maximized/Normal)
- - Automatically collapse trees/groups
- - Tab flip: switch to previous active tab when the current active tab is clicked in the tab strip
- - Option to open new tabs on Top of instead of the Bottom.
- - Set a tab to always display.
+ - *click the gear icon at the bottom of the sidebar or right click the sidebar and select `Customize Sidebar` from the Menu. 
 </details>
-      
+
+<details>
+<summary> <b>Extra features</b></summary>
+
+ - Per domain tab coloring (with custom rules and automatic option)
+ - Drag a tab without switching to it
+ - Right click drag to select multiple tabs
+ - Option to open new tabs at the top of the sidebar
+ - Bookmarks toolbar position adjust, to have a steady sidebar top position
+ - Smart Sidebar expand/collapse based on window size mode (Maximized/Normal)
+ - Tab flip: switch to previous active tab when the current active tab is clicked in the tab strip
+ - Option to close tabs with the back button(mouse), when no previous history state exists to go back to
+ - Tab media playback control button next to the sound icon
+ - Set a tab to always display next to the active tab
+ - Manually color tabs from the context menu
+ - Configurable in the settings
+</details>
 
 ## Installation
-- Turn on Vertical Tabs in Firefox if you haven't already. [(How to here)](https://support.mozilla.org/en-US/kb/use-sidebar-access-tools-and-vertical-tabs#w_turn-on-vertical-tabs:~:text=Turn%20on%20vertical%20tabs,-Right)
 - Install a userchrome.js loader.
   - An updated one is [fx-autoconfig by MrOtherGuy](https://github.com/MrOtherGuy/fx-autoconfig)
-- [Download](https://github.com/ATechnocratis/NativeTreeTabs/releases/latest/download/NativeTreeTabs.uc.js) the `NativeTreeTabs.uc.js` file
- and put it inside `/chrome/JS/` folder in your Firefox profile if you use MrOtherGuy loader, or the `/chrome/` folder for other loaders.
+- Download the latest [NativeTreeTabs.uc.js](https://github.com/ATechnocratis/NativeTreeTabs/releases/latest/download/NativeTreeTabs.uc.js) file
+- Place it in your Firefox profile:
+   - `/chrome/JS/` folder (if using fx-autoconfig)
+   - or `/chrome/` folder (for other loaders)
 - Restart Firefox.
 - Done!
-- You can customized the script style and behavior in [Firefox Customize Sidebar settings](https://support.mozilla.org/en-US/kb/use-sidebar-access-tools-and-vertical-tabs#w_turn-on-vertical-tabs:~:text=Customize%20sidebar%20and%20vertical%20tabs,-After)
 
-<b>Important</b>: To avoid conflicts, make sure no addons that manage tabs are enabled.
+You can customize the script style and behavior in the <strong>Customize Sidebar</strong> settings.
+
+<b>Important</b>: To avoid conflicts, make sure no extensions that move/sort/organize tabs are enabled.
 
 ## Updating
 
-- The scrip will automatically update to the latest version, when it is available and supported.
+- The script will automatically update to the latest version, when it is available and supported.
+- Option to disable automatic updates and manually check for new versions and install them in the settings.
 
-## Compatibility 
-Expected to work on stable Firefox release, also tested on Nightly and ESR 153. Non-guaranteed support (might be conflicts) with Firefox forks.
+## Compatibility
+- Expected to work on stable Firefox release, tested on Nightly and ESR 153.
+- Non-guaranteed support (might be conflicts) for Firefox forks
+
+## Uninstalling
+Simple delete the script file.
+
+You might want to enable the <strong>Drag tabs to create Tab Groups</strong>, and the <strong>Smart Group suggestions</strong> options in the browser settings that the script force disables.
+
