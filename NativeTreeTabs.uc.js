@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           Native Tree Tabs
-// @version        0.4.8.1
+// @version        0.4.8.2
 // @supports       153+
 // @branch         main
 // ==/UserScript==
@@ -901,12 +901,11 @@
       } else {
         setCustomTabValue(aTab, "draggedFromWindow", window.docShell.outerWindowID.toString());
 
-        if (aTab.splitview) {
-          aTab.splitview.setAttribute("dragStartPos", getPosition(aTab));
-          aTab.splitview.setAttribute("dragStartY", aEvent.clientY);
-        } else
-          aTab.setAttribute("dragStartPos", getPosition(aTab));
-        aTab.setAttribute("dragStartY", aEvent.clientY);
+        let targetAtt = (aTab.splitview) ? aTab.splitview : aTab;
+
+        targetAtt.setAttribute("dragStartPos", getPosition(aTab));
+        targetAtt.setAttribute("dragStartY", aEvent.clientY);
+
 
         if (aTab.hasAttribute("nestTab")) {
           if (!aTab.hasAttribute("twisted-root")) {
@@ -915,18 +914,17 @@
           let forced;
           this.toggleTwist(aTab, forced = true);
         }
-
+        if (aTab.group != null) {
+          targetAtt.setAttribute("wasInGroup", aTab.group.id);
+        }
         if (getTreeDepth(aTab) != 0) {
           let rootTab = getRootTab(aTab);
           //should not fail if everything worked normal
           if (rootTab) {
-            if (aTab.splitview) {
-              aTab.splitview.setAttribute("dragStartoldParent", rootTab.getAttribute("tree-id"));
-            } else
-              aTab.setAttribute("dragStartoldParent", rootTab.getAttribute("tree-id"));
+            targetAtt.setAttribute("dragStartoldParent", rootTab.getAttribute("tree-id"));
           }
         } else
-          aTab.setAttribute("dragStartoldParent", "");
+          targetAtt.setAttribute("dragStartoldParent", "");
         if (moveChildren)
           outlineTree(aTab, true);
       }
@@ -991,6 +989,10 @@
       let previousPosition = parseInt(aTab.getAttribute("dragStartPos"), 10);
       let oldParent = aTab.getAttribute("dragStartoldParent");
       aTab.removeAttribute("dragStartoldParent");
+
+      let wasInGroup = aTab.getAttribute("wasInGroup");
+      aTab.removeAttribute("wasInGroup");
+
       let currentPosition = getPosition(aTab);
       let childrenCount = 0;
       let insideMove = false;
@@ -1060,8 +1062,22 @@
       let nextTabDepth = null;
       let shouldUpdateChildren = false;
 
-      if (isTab(previousTab)) previousTabDepth = getTreeDepth(previousTab);
-      if (isTab(nextTab)) nextTabDepth = getTreeDepth(nextTab);
+      if (isTab(previousTab)) {
+        previousTabDepth = getTreeDepth(previousTab);
+        if (previousTab.group) {
+          if (previousTab.group.collapsed) {
+            // don't add as child when dragged in collapsed group
+            previousTabDepth = null;
+          } else if (wasInGroup != previousTab.group.id.toString() && previousTab.group.tabs.length > 1 && previousTab.group.tabs[previousTab.group.tabs.length - 2] === previousTab) {
+            // make it harder to add as child
+            // when dragged in group bottom
+            offsetY = offsetY + tabHeight + 2;
+          }
+        }
+      }
+      if (isTab(nextTab)) {
+        nextTabDepth = getTreeDepth(nextTab);
+      }
 
       let calcDistance = tabHeight / 1.4 - 8;
 
@@ -1550,15 +1566,20 @@
       if (nextTab && nextTab.hasAttribute("tabPanel-hidden")) {
         nextTab = null;
       }
-      //We don't care for tabs outside the group if the tab is grouped
-      if (inGroup) {
-        if (isTab(previousTab) && previousTab.group != aTab.group) {
-          //Check if move inside tree ( Split tree )
-          previousTab = null;
-        }
-        if (isTab(nextTab) && nextTab.group != aTab.group) {
-          nextTab = null;
-        }
+
+      // We don't care for tabs outside the group if the tab is grouped.
+      // We also don't count group tabs if we are outside of the group.
+      if (isTab(previousTab) && previousTab.group != aTab.group) {
+        previousTab = null;
+      }
+      if (isTab(nextTab) && nextTab.group != aTab.group) {
+        nextTab = null;
+      }
+
+      if (inGroup && telemetrySource == "drag" && nextTab == null) {
+        // dragged into collapsed group
+        // make it a new root 
+        previousTab = null;
       }
       let newDepth = getTreeDepth(aTab);
       let previousTabDepth;
@@ -6864,6 +6885,11 @@
         if (aTab.hasAttribute("hidden-child-rootID") && openerId.toString() != aTab.getAttribute("hidden-child-rootID")) {
           aTab.removeAttribute("hidden-child-rootID");
         }
+        // if (openerTab.group && aTab.group != openerTab.group) {
+        //   // if opener tab is in group, make sure the
+        //   // tab is also in the group
+        //   openerTab.group.addTabs(aTab);
+        // }
       } else {
         aTab.tabs.forEach((tab) => setOpener(tab, openerTab));
       }
@@ -12197,7 +12223,7 @@
         // Run with a small delay to avoid
         // unnecessary reloading the style
         input.addEventListener("input", (aEvent) => {
-          runWithDelay(input, 100, 200, checkAndSetPref);
+          runWithDelay(input, 50, 100, checkAndSetPref);
         });
 
         function resetVal(aEvent) {
@@ -13242,7 +13268,6 @@
           }
           .ntt-input input[type="range"]{
             margin-left:auto!important;
-            min-width:50px;
             min-width:calc( 100% - 80px)!important;
             max-width:calc( 100% - 80px)!important;
           }
@@ -14087,18 +14112,9 @@
       perToolbarHeight = Math.min(100, Math.max(26, perToolbarHeight));
     }
 
-    let closeButtonPadding;
-    if (tabHeight > 20)
-      closeButtonPadding = 4;
-    else if (tabHeight > 15)
-      closeButtonPadding = 3;
-    else if (tabHeight > 12)
-      closeButtonPadding = 1;
-    else
-      closeButtonPadding = 0;
+    let closeButtonPadding = Math.min(4, Math.max(0, Math.ceil((tabHeight - 14) / 2)));
 
     let extraStyle = ``;
-
     if (tabHeight < 21) {
       extraStyle +=
         `
@@ -14122,6 +14138,7 @@
         --tab-height: ${tabHeight}px;
         --label-font-size: ${labelFontSize}px;
         --tab-close-button-padding: ${closeButtonPadding}px!important;
+        --tab-content-button-padding: ${closeButtonPadding}px!important;
         --tab-border-radius-forced: ${tabBorderRadius}px;
         --tab-margin-inline-inner: ${tabLeftRightPadding}px!important;
         --tab-inner-inline-margin: ${tabLeftRightPadding}px!important;
@@ -15396,6 +15413,7 @@
         cursor: pointer;
         width: 16px;
         height: 16px;
+        max-height: var(--tab-height);
         background-color: transparent;
         background-repeat: no-repeat;
         background-position: center;
