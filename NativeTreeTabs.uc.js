@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           Native Tree Tabs
-// @version        0.4.8.2
+// @version        0.4.9.1
 // @supports       153+
 // @branch         main
 // ==/UserScript==
@@ -41,11 +41,14 @@
     originalRemoveTab: null,
     originalRemoveTabs: null,
     originalPinTab: null,
+    originalUnpinTab: null,
+    originalReplaceTabWithWindow: null,
     originalAdoptTabGroup: null,
     originalReplaceGroupWithWindow: null,
     originalAddTabSplitView: null,
     originalUpdateContextMenu: null,
     originalAddToMultiSelectedTabs: null,
+    originalSelectAllTabs: null,
     originalAdvanceSelectedTab: null,
     original_findTabToBlurTo: null,
     originalCloseTabOrWindow: null,
@@ -202,6 +205,9 @@
       this.domElements.push(...tabpanelsElements);
       this.customStyle.push(NTTstyle);
 
+      let globalPinnedElements = addglobalPinnedTabs();
+      this.domElements.push(...globalPinnedElements);
+
       let nestTabElements = addNestTabsInTabContextMenu();
       this.domElements.push(...nestTabElements);
 
@@ -257,7 +263,9 @@
 
       //update selected tabs
       this.selectedTab = gBrowser.selectedTab;
-      this.selectedPanel.selectedTab = gBrowser.selectedTab;
+      if (this.selectedPanel != null) {
+        this.selectedPanel.selectedTab = gBrowser.selectedTab;
+      }
 
       //observe sidebar settings document open
       modifyCustomizePage.start();
@@ -305,11 +313,14 @@
       gBrowser.removeTab = this.originalRemoveTab;
       gBrowser.removeTabs = this.originalRemoveTabs;
       gBrowser.pinTab = this.originalPinTab;
+      gBrowser.unpinTab = this.originalUnpinTab;
+      gBrowser.replaceTabWithWindow = this.originalReplaceTabWithWindow;
       gBrowser.adoptTabGroup = this.originalAdoptTabGroup;
       gBrowser.replaceGroupWithWindow = this.originalReplaceGroupWithWindow;
       gBrowser.addTabSplitView = this.originalAddTabSplitView;
       TabContextMenu.updateContextMenu = this.originalUpdateContextMenu;
       gBrowser.addToMultiSelectedTabs = this.originalAddToMultiSelectedTabs;
+      gBrowser.selectAllTabs = this.originalSelectAllTabs;
       gBrowser.tabContainer.advanceSelectedTab = this.originalAdvanceSelectedTab;
       gBrowser._findTabToBlurTo = this.original_findTabToBlurTo;
       BrowserCommands.closeTabOrWindow = this.originalCloseTabOrWindow;
@@ -397,6 +408,8 @@
           aTab.removeAttribute("hidden-child");
           aTab.removeAttribute("hidden-child-rootID");
           aTab.removeAttribute("domain");
+          aTab.removeAttribute("global-pinned");
+          delete aTab.globalPinned;
           aTab._currentDomain = null;
           if (aTab.hasAttribute("nestTab")) {
             let nestLabel = aTab.querySelector("[nestLabel]");
@@ -1430,16 +1443,20 @@
 
       let telemetrySource = (aEvent.detail.metricsContext) ? aEvent.detail.metricsContext.telemetrySource : aEvent.detail.telemetrySource;
 
-      //for pinned tabs only fix the Panel overstep (only possible with context meny +> move tab to start/end)
+      //for pinned tabs only fix the Panel overstep (only possible with context menu +> move tab to start/end)
       if (aTab.pinned) {
-        if (telemetrySource != "drag") {
-          let panelId = aTab.getAttribute("panel-id");
-          if (panelId) {
-            let dir = (prevPosition > newPosition) ? 1 : -1;
-            setTimeout(() => {
-              if (correctPinnedTabLocationAccordingToPanelId(aTab, panelId, dir))
-                debugMsg("illegal_move_3_pinned");
-            }, 1);
+        let panelId = aTab.getAttribute("panel-id");
+        if (panelId) {
+          let dir = (prevPosition > newPosition) ? 1 : -1;
+          setTimeout(() => {
+            if (correctPinnedTabLocationAccordingToPanelId(aTab, panelId, dir))
+              debugMsg("illegal_move_3_pinned");
+          }, 1);
+        }
+        if (aTab.globalPinned) {
+          const previousTab = getPreviousTab(aTab);
+          if (previousTab && !previousTab.globalPinned) {
+            moveTabBeforeNormalPinnedTabs(aTab);
           }
         }
         return;
@@ -1893,7 +1910,7 @@
 
 
       let ogTab = getClosest(aEvent.target, ".tabbrowser-tab");
-      if (!ogTab) return;
+      if (!ogTab || ogTab.pinned) return;
 
       // highjack the hovertabs method
       // could probably be remade
@@ -1952,23 +1969,22 @@
         source = nativeTreeTabs.selectedPanel.previousSelectedTab;
         pSTab = source.pop();
         let selectedPanelId = nativeTreeTabs.selectedPanel.id.toString();
-        while (source.length > 0 && (pSTab == null || pSTab === aTab || pSTab.getAttribute("panel-id") != selectedPanelId || !window.gBrowser.tabs.includes(pSTab))) {
+        while (source.length > 0 && (pSTab == null || pSTab === aTab || !unloadedCheck(pSTab) || (!pSTab.globalPinned && pSTab.getAttribute("panel-id") != selectedPanelId) || !window.gBrowser.tabs.includes(pSTab))) {
           pSTab = source.pop();
         }
-        if (pSTab && pSTab.getAttribute("panel-id") != selectedPanelId) {
+        if (pSTab && (!pSTab.globalPinned && pSTab.getAttribute("panel-id") != selectedPanelId)) {
           pSTab = null;
         }
       } else {
         source = nativeTreeTabs.previousSelectedTab;
         pSTab = source.pop();
-        while (source.length > 0 && (pSTab == null || pSTab === aTab || !window.gBrowser.tabs.includes(pSTab))) {
+        while (source.length > 0 && (pSTab == null || pSTab === aTab || !unloadedCheck(pSTab) || !window.gBrowser.tabs.includes(pSTab))) {
           pSTab = source.pop();
         }
       }
 
       if (!aTab || !aTab.selected ||
         pSTab == null || pSTab === aTab || pSTab.closing) {
-
         return;
       }
       gBrowser.selectedTab = pSTab;
@@ -2001,8 +2017,11 @@
     },
 
     tabUnpinned: function(aTab) {
-      //Tab will be move to top
+      // Tab will be moved to top
       // Panel position might mismatch
+      if (aTab.hasAttribute("global-pinned")) {
+        unGlobalPinTab(aTab);
+      }
       let nextTab = getNextTab(aTab);
       let aTabPanelId = aTab.getAttribute("panel-id");
       if (nextTab && !aTab.pinned && nextTab.getAttribute("panel-id") != aTabPanelId) {
@@ -2068,15 +2087,20 @@
           this.hiddenSelected(aTab);
         }
 
-        if (aTab.hasAttribute("panel-id")) {
-          let panelId = aTab.getAttribute("panel-id");
-          //Tab Panel is hidden => show
-          if (aTab.hasAttribute("tabPanel-hidden")) {
-            let changeSelectedTab;
-            this.tabPanelShow(panelId, changeSelectedTab = false);
+        if (aTab.hasAttribute("panel-id") || aTab.globalPinned) {
+          let panel;
+          if (!aTab.globalPinned) {
+            let panelId = aTab.getAttribute("panel-id");
+            //Tab Panel is hidden => show
+            if (aTab.hasAttribute("tabPanel-hidden")) {
+              let changeSelectedTab;
+              this.tabPanelShow(panelId, changeSelectedTab = false);
+            }
+            // Update Panel last-selected tab
+            panel = this.tabPanels.find(x => x.id.toString() === panelId);
+          } else {
+            panel = this.selectedPanel;
           }
-          // Update Panel last-selected tab
-          let panel = this.tabPanels.find(x => x.id.toString() === panelId);
           if (panel) {
             if (panel.selectedTab != null && (panel.previousSelectedTab.length == 0 || panel.previousSelectedTab[panel.previousSelectedTab.length - 1] != panel.selectedTab)) {
               panel.previousSelectedTab.push(panel.selectedTab);
@@ -2707,163 +2731,173 @@
         }
       }
 
-      if (!aTab.hasAttribute("panel-id")) {
-        let restorePaneldId = getCustomTabValue(aTab, "panel-id");
-        let foundPanel = false;
-        if (restorePaneldId != null && restorePaneldId != "") {
-          let panelId = restorePaneldId.toString();
-          let panel = this.tabPanels.find(x => x.id.toString() === panelId);
-          if (!panel) {
-            //Panel no longer exists => restore it
-            let relabel = "restored " + panelId;
-            let restorePanelLabel = getCustomTabValue(aTab, "panel-label");
-            if (!restorePanelLabel) {
-              restorePanelLabel = "Restored Panel";
-            }
+      let globalPinned = getCustomTabValue(aTab, "global-pinned");
 
-            let forceShow;
-            // open Panel in bottom
-            panel = this.tabPanelOpen(null, restorePanelLabel, panelId, forceShow = false, -1);
+      if (!globalPinned) {
+        if (!aTab.hasAttribute("panel-id")) {
+          let restorePaneldId = getCustomTabValue(aTab, "panel-id");
+          let foundPanel = false;
+          if (restorePaneldId != null && restorePaneldId != "") {
+            let panelId = restorePaneldId.toString();
+            let panel = this.tabPanels.find(x => x.id.toString() === panelId);
+            if (!panel) {
+              //Panel no longer exists => restore it
+              let relabel = "restored " + panelId;
+              let restorePanelLabel = getCustomTabValue(aTab, "panel-label");
+              if (!restorePanelLabel) {
+                restorePanelLabel = "Restored Panel";
+              }
 
-            let restorePanelIcon = getCustomTabValue(aTab, "panel-icon");
-            if (restorePanelIcon != "") {
-              this.setPanelIcon(panel, restorePanelIcon);
-            }
-          } else {
-            //Panel exists
-            if (!findPanelInMenu(panel)) {
-              //usually for the first Tab Panel
-              let checkIt;
-              addNewPanelInMenu(panel, checkIt = false);
-            }
-          }
-          setPanel(aTab, panel, window);
-          foundPanel = true;
+              let forceShow;
+              // open Panel in bottom
+              panel = this.tabPanelOpen(null, restorePanelLabel, panelId, forceShow = false, -1);
 
-          if (aTab.selected) {
-            if (this.selectedPanel != panel) {
-              let changeSelectedTab;
-              this.tabPanelShow(panel, changeSelectedTab = false);
-            }
-          }
-
-          if (this.selectedPanel === panel) {
-            unHideTab(aTab);
-          } else {
-            hideTab(aTab);
-          }
-
-        } else {
-          let prvPanel = aTab.getAttribute("panel-id");
-          if (prvPanel != null) {
-            let panelExist = this.tabPanels.find(x => x.id.toString() === prvPanel);
-            if (panelExist != null) {
-              foundPanel = true;
-              if (!findPanelInMenu(panelExist)) {
+              let restorePanelIcon = getCustomTabValue(aTab, "panel-icon");
+              if (restorePanelIcon != "") {
+                this.setPanelIcon(panel, restorePanelIcon);
+              }
+            } else {
+              //Panel exists
+              if (!findPanelInMenu(panel)) {
+                //usually for the first Tab Panel
                 let checkIt;
-                addNewPanelInMenu(panelExist, checkIt = false);
-              }
-              setPanel(aTab, panelExist, window);
-              if (this.selectedPanel === panelExist) {
-                unHideTab(aTab);
-              } else if (!aTab.selected) {
-                hideTab(aTab);
+                addNewPanelInMenu(panel, checkIt = false);
               }
             }
-          }
-        }
+            setPanel(aTab, panel, window);
+            foundPanel = true;
 
-        if (foundPanel === false) {
-          //Check if selected Panel actually exists
-          this.makeSureSelectedPanelExists();
-          if (this.tabPanels.length == 0 || this.selectedPanel == null) {
-            // No Tab Panel is open => Open default one
-            let label;
-            if (this.tabPanels.length == 0) {
-              label = this.defaultPanelName.value;
-              if (label == null) {
-                label = "Default Panel";
+            if (aTab.selected) {
+              if (this.selectedPanel != panel) {
+                let changeSelectedTab;
+                this.tabPanelShow(panel, changeSelectedTab = false);
               }
             }
-            let defPanel = this.tabPanelOpen(null, label, getNextAvailableId(this.tabPanels));
-            setPanel(aTab, this.selectedPanel, window);
-            this.tabPanelShow(this.selectedPanel);
+
+            if (this.selectedPanel === panel) {
+              unHideTab(aTab);
+            } else {
+              hideTab(aTab);
+            }
+
           } else {
-            setPanel(aTab, this.selectedPanel, window);
-            unHideTab(aTab);
-          }
-        }
-      }
-
-      let aTabPanelId = aTab.getAttribute("panel-id");
-      let movedBefore = false;
-      let movedAfter = false;
-      let checkPosition = false;
-      // Check if other tabs in the same Tab Panel exists
-      // if the tab is not sticked to them
-      // move it there, (pinned status is taken in account)
-      // might have changed
-      previousTab = getPreviousTab(aTab);
-      if (isTab(previousTab)) {
-        if (previousTab._nttInitialized == null) {
-          // if(previousTab.closing){
-          //   previousTab = getPreviousTab(previousTab);
-          // }
-          // previous tab not yet initialized?
-          // (probably on closed tabs reopen)
-          // make sure it is
-          this.initTab(previousTab);
-        }
-        if (previousTab.hasAttribute("panel-id") && previousTab.getAttribute("panel-id") != aTabPanelId) {
-          let groupFixed = false;
-          if (!aTab.pinned && aTab.group) {
-            // Force tabs inside Tab Groups to have the same Tab Panel 
-            // as the first tab of the Group
-            let groupPanelID = aTab.group.tabs[0].getAttribute("panel-id");
-            if (groupPanelID && groupPanelID != aTabPanelId) {
-              let groupPanel = this.tabPanels.find(x => x.id.toString() === groupPanelID);
-              if (groupPanel) {
-                groupFixed = true;
-                setPanel(aTab, groupPanel, window);
-              } else {
-                throw new Error("Group Tab Panel not found")
+            let prvPanel = aTab.getAttribute("panel-id");
+            if (prvPanel != null) {
+              let panelExist = this.tabPanels.find(x => x.id.toString() === prvPanel);
+              if (panelExist != null) {
+                foundPanel = true;
+                if (!findPanelInMenu(panelExist)) {
+                  let checkIt;
+                  addNewPanelInMenu(panelExist, checkIt = false);
+                }
+                setPanel(aTab, panelExist, window);
+                if (this.selectedPanel === panelExist) {
+                  unHideTab(aTab);
+                } else if (!aTab.selected) {
+                  hideTab(aTab);
+                }
               }
             }
           }
-          if (!groupFixed) {
-            checkPosition = true;
-            // Opened after another Panels tabs while tabs of the same Panels exist before them?
-            // move backwards
-            movedBefore = correctTabLocationAccordingToPanelId(aTab, aTabPanelId, -1);
+
+          if (foundPanel === false) {
+            //Check if selected Panel actually exists
+            this.makeSureSelectedPanelExists();
+            if (this.tabPanels.length == 0 || this.selectedPanel == null) {
+              // No Tab Panel is open => Open default one
+              let label;
+              if (this.tabPanels.length == 0) {
+                label = this.defaultPanelName.value;
+                if (label == null) {
+                  label = "Default Panel";
+                }
+              }
+              let defPanel = this.tabPanelOpen(null, label, getNextAvailableId(this.tabPanels));
+              setPanel(aTab, this.selectedPanel, window);
+              this.tabPanelShow(this.selectedPanel);
+            } else {
+              setPanel(aTab, this.selectedPanel, window);
+              unHideTab(aTab);
+            }
           }
         }
-      }
-      let nextTab = getNextTab(aTab);
 
-      if (isTab(nextTab) && nextTab.hasAttribute("panel-id") && nextTab.getAttribute("panel-id") != aTabPanelId) {
-        checkPosition = true;
-        // Opened at (top) and there are another Panel tabs between the opened tab and its Panel tabs 
-        // edge case (unless open new tab at top from script settings is enabled, this shouldn't happen)
-        movedAfter = correctTabLocationAccordingToPanelId(aTab, aTabPanelId, 1);
-      }
-
-      if (previousTab == null) {
-        // First non pinned tab.
-        // Check because it might not have
-        // any pinned tab on its Panel
-        // and because pinned tabs  are restore first,
-        // they will override its Panel order (should be first)
-        checkPosition = true;
-      }
-      if (!aTab.pinned && checkPosition && movedBefore == false && movedAfter == false) {
-        // Will check non pinned tabs that have no other tabs of the same Tab Panel existing (or initialized yet)
-        // if they are in the right position according to their Panel Index
-        let aTabTabPanelIndex = nativeTreeTabs.tabPanels.findIndex(x => x.id.toString() === aTabPanelId);
-        if (aTabTabPanelIndex == null || aTabTabPanelIndex < 0) {
-          console.error("index", aTabTabPanelIndex, "id", aTabPanelId, "Tab without Panel was called to fix")
+        let aTabPanelId = aTab.getAttribute("panel-id");
+        let movedBefore = false;
+        let movedAfter = false;
+        let checkPosition = false;
+        // Check if other tabs in the same Tab Panel exists
+        // if the tab is not sticked to them
+        // move it there, (pinned status is taken in account)
+        // might have changed
+        previousTab = getPreviousTab(aTab);
+        if (previousTab) {
+          if (previousTab._nttInitialized == null) {
+            // if(previousTab.closing){
+            //   previousTab = getPreviousTab(previousTab);
+            // }
+            // previous tab not yet initialized?
+            // (probably on closed tabs reopen)
+            // make sure it is
+            this.initTab(previousTab);
+          }
+          if (previousTab.hasAttribute("panel-id") && previousTab.getAttribute("panel-id") != aTabPanelId) {
+            let groupFixed = false;
+            if (!aTab.pinned && aTab.group) {
+              // Force tabs inside Tab Groups to have the same Tab Panel 
+              // as the first tab of the Group
+              let groupPanelID = aTab.group.tabs[0].getAttribute("panel-id");
+              if (groupPanelID && groupPanelID != aTabPanelId) {
+                let groupPanel = this.tabPanels.find(x => x.id.toString() === groupPanelID);
+                if (groupPanel) {
+                  groupFixed = true;
+                  setPanel(aTab, groupPanel, window);
+                } else {
+                  throw new Error("Group Tab Panel not found")
+                }
+              }
+            }
+            if (!groupFixed) {
+              checkPosition = true;
+              // Opened after another Panels tabs while tabs of the same Panels exist before them?
+              // move backwards
+              movedBefore = correctTabLocationAccordingToPanelId(aTab, aTabPanelId, -1);
+            }
+          }
         }
-        fixTabOrPanelPosition(aTab, aTabPanelId);
+        let nextTab = getNextTab(aTab);
+
+        if (nextTab && ((nextTab.hasAttribute("panel-id") && nextTab.getAttribute("panel-id") != aTabPanelId) || nextTab.globalPinned)) {
+          checkPosition = true;
+          // Opened at (top) and there are another Panel tabs between the opened tab and its Panel tabs 
+          // edge case (unless open new tab at top from script settings is enabled, this shouldn't happen)
+          movedAfter = correctTabLocationAccordingToPanelId(aTab, aTabPanelId, 1);
+        }
+
+        if (previousTab == null) {
+          // First non pinned tab.
+          // Check because it might not have
+          // any pinned tab on its Panel
+          // and because pinned tabs  are restore first,
+          // they will override its Panel order (should be first)
+          checkPosition = true;
+        }
+        if (!aTab.pinned && checkPosition) {
+          // Will check non pinned tabs that have no other tabs of the same Tab Panel existing (or initialized yet)
+          // if they are in the right position according to their Panel Index
+          let aTabTabPanelIndex = nativeTreeTabs.tabPanels.findIndex(x => x.id.toString() === aTabPanelId);
+          if (aTabTabPanelIndex == null || aTabTabPanelIndex < 0) {
+            console.error("index", aTabTabPanelIndex, "id", aTabPanelId, "Tab without Panel was called to fix")
+          }
+          fixTabOrPanelPosition(aTab, aTabPanelId);
+        }
+      } else {
+        if (!aTab.pinned) {
+          gBrowser.pinTab(aTab);
+        }
+        globalPinTab(aTab);
       }
+
       aTab._nttInitialized = true;
     },
 
@@ -3136,7 +3170,7 @@
 
       let colorAutoPerDomainParametersValueCheck = function(prefName, val, defaultValue) {
         try {
-          params = JSON.parse(val);
+          const params = JSON.parse(val);
           if ((typeof params.step == null || !Number.isInteger(params.step) || params.step < 1 || params.step > 359) ||
             (typeof params.lightModeBrightness == null || !Number.isInteger(params.lightModeBrightness) || params.lightModeBrightness < 1 || params.lightModeBrightness > 100) ||
             (typeof params.darkModeBrightness == null || !Number.isInteger(params.darkModeBrightness) || params.darkModeBrightness < 1 || params.darkModeBrightness > 100) ||
@@ -3419,10 +3453,21 @@
             return foundTab;
           }
 
-          checkForNextNestClose(aTab);
-
           if (aOptions && aOptions.metricsContext && aOptions.metricsContext.telemetrySource == "tab_group") {
             aTab.setAttribute("skipCloseCheck", "");
+          }
+
+          checkForNextNestClose(aTab);
+
+          // Don't allow Global Pinned Tabs to close from middle click and context menu
+          if (aTab.globalPinned && aOptions && aOptions.metricsContext && aOptions.metricsContext.isUserTriggered) {
+            if (aOptions.metricsContext.telemetrySource == "middle_click" || aOptions.metricsContext.telemetrySource == "tab_menu") {
+              return;
+            }
+          }
+          // 153
+          if (aTab.globalPinned && aOptions && ((aOptions.triggeringEvent != null && aOptions.triggeringEvent.button == 1) || aOptions.telemetrySource) && aOptions.telemetrySource == "tab_strip") {
+            return;
           }
 
           if (aTab.selected) {
@@ -3505,7 +3550,7 @@
                   while (source.length > 0 && (pSTab == null || pSTab === aTab || !window.gBrowser.tabs.includes(pSTab))) {
                     pSTab = source.pop();
                   }
-                  if (pSTab && pSTab != aTab && !pSTab.closing && unloadedCheck(possibleSwitch) && tabVisibleNoNest(possibleSwitch)) {
+                  if (pSTab && pSTab != aTab && !pSTab.closing && unloadedCheck(pSTab) && tabVisibleNoNest(pSTab)) {
                     return pSTab;
                   }
                 } else if (val === 8) {
@@ -3646,7 +3691,7 @@
 
       //Tab pinning
       this.originalPinTab = gBrowser.pinTab;
-      gBrowser.pinTab = function(aTab, aOptions) {
+      gBrowser.pinTab = function(aTab, options) {
         try {
           if (aTab.hasAttribute("nestTab")) {
             return;
@@ -3675,6 +3720,42 @@
         } catch (error) {
           console.error(error);
           return nativeTreeTabs.originalPinTab.apply(this, arguments);
+        }
+      };
+
+      // Don't allow Global Pinned Tabs to be unpinned...
+      this.originalUnpinTab = gBrowser.unpinTab;
+      gBrowser.unpinTab = function(aTab, {
+        metricsContext = this.TabMetrics.UNKNOWN_CONTEXT
+      } = {}) {
+        try {
+          if (aTab.globalPinned && metricsContext && metricsContext.telemetrySource == "drag") {
+            return;
+          }
+          return nativeTreeTabs.originalUnpinTab.apply(this, arguments);
+        } catch (error) {
+          console.error(error);
+          return nativeTreeTabs.originalUnpinTab.apply(this, arguments);
+        }
+      };
+
+      this.originalReplaceTabWithWindow = gBrowser.replaceTabWithWindow;
+      gBrowser.replaceTabWithWindow = function(
+        aTab, {
+          replaceLastTab = false,
+          extraOptions = null,
+          ...features
+        } = {}
+      ) {
+        try {
+          if (aTab && aTab.globalPinned && features != null && features.metricsContext != null && features.metricsContext.telemetrySource == "drag") {
+            return;
+          }
+          return nativeTreeTabs.originalReplaceTabWithWindow.apply(this, arguments);
+
+        } catch (error) {
+          console.error(error);
+          return nativeTreeTabs.originalReplaceTabWithWindow.apply(this, arguments);
         }
       };
 
@@ -4096,6 +4177,22 @@
           return nativeTreeTabs.originalAddToMultiSelectedTabs.apply(this, arguments);
         }
       };
+
+      // Don't select Global Pinned Tabs
+      this.originalSelectAllTabs = gBrowser.selectAllTabs;
+      gBrowser.selectAllTabs = function() {
+        try {
+          let visibleTabs = this.visibleTabs.filter(t => !t.globalPinned);
+          this.addRangeToMultiSelectedTabs(
+            visibleTabs[0],
+            visibleTabs[visibleTabs.length - 1]
+          );
+        } catch (error) {
+          console.error(error);
+          return nativeTreeTabs.originalSelectAllTabs.apply(this, arguments);
+        }
+      };
+
       //Ctrl + Tab don't cycle Panel tabs
       //(don't select next Panel tabs if locked)
       this.originalAdvanceSelectedTab = gBrowser.tabContainer.advanceSelectedTab;
@@ -4436,10 +4533,13 @@
           let tabsToRemove = this.openTabs.filter(filterFn);
 
           // If enabled show the tab close warning.
+
+          const toPass = (this.closingTabsEnum != null) ? this.closingTabsEnum.OTHER : Tabbrowser.closingTabsEnum.OTHER;
+          Tabbrowser.closingTabsEnum.OTHER
           if (!skipWarnAboutClosingTabs &&
             !this.warnAboutClosingTabs(
               tabsToRemove.length,
-              this.closingTabsEnum.OTHER
+              toPass
             )
           ) {
             return;
@@ -4844,8 +4944,17 @@
     prepareTabsForPanelMove: function(tabs, group = false) {
 
       let splitViewsFound = [];
+      for (let i = tabs.length - 1; i >= 0; i--) {
+        if (tabs[i].globalPinned) {
+          // remove Global statuts
+          // unGlobalPinTab(cTab);
+          //remove it from the arry
+          tabs.splice(i, 1);
+        }
+      }
       tabs.forEach(function(cTab, index) {
         //replaces split view childnodes with their splitview itself
+        // check if the splice rmv the wrong index (not updated for rmvs)
         if (cTab.splitview) {
           if (!splitViewsFound.includes(cTab.splitview)) {
             tabs.splice(index, 1, cTab.splitview);
@@ -5459,8 +5568,7 @@
       }
       if (panel.id != null) {
         // Remove it from menus
-        panelId = panel.id.toString();
-        removePanelFromMenu(panelId);
+        removePanelFromMenu(panel.id.toString());
       }
       if (this.selectedPanel != null && this.selectedPanel === panel) {
         // WONT EVER BE TRUE => will already switch Panel on tab remove
@@ -5900,6 +6008,13 @@
       let panelTopTab = null;
       panelId = panelId.toString();
       this.changeSelectedPanel(panel);
+
+      let alwaysOnGlobal = true;
+      gBrowser.pinnedTabsContainer.childNodes.forEach(function(cTab) {
+        if (cTab.globalPinned && cTab.hasAttribute("alwaysOn")) {
+          alwaysOnGlobal = false;
+        }
+      }, this);
       //Hide other Panels tabs, show this Panel tabs
       gBrowser.tabs.forEach(function(aTab) {
         if (aTab.hasAttribute("panel-id")) {
@@ -5907,7 +6022,7 @@
             if (panelTopTab == null && ((tabVisibleNoNest(aTab) || inNoCollapsedGroup(aTab)) && unloadedCheck(aTab))) {
               panelTopTab = aTab;
             }
-            unHideTab(aTab);
+            unHideTab(aTab, alwaysOnGlobal);
             if (aTab.pinned && ((aTab.hasAttribute("pending") && aTab.getAttribute("pending") == "true") || aTab.hasAttribute("discarded"))) {
               if (aTab.hasAttribute("scriptDiscarded")) {
                 aTab.removeAttribute("scriptDiscarded");
@@ -6122,7 +6237,7 @@
     },
 
     panelHeaderCountUpdate: function() {
-      counter = document.getElementById('tab-panels-counter');
+      let counter = document.getElementById('tab-panels-counter');
       if (counter == null) return;
       counter.innerText = "(" + this.selectedPanel.count + ")";
     },
@@ -6777,6 +6892,7 @@
 
     setCustomTabValue(aTab, "panel-id", panelId);
     setCustomTabValue(aTab, "panel-label", panel.label.toString());
+
     if (panel.icon != null) {
       let iconString = panel.icon.toString() + "," + panel.iconColor.toString();
       setCustomTabValue(aTab, "panel-icon", iconString);
@@ -6794,6 +6910,7 @@
         decrease = true;
       }
     }
+
     aTab.setAttribute("panel-id", panelId);
     window.nativeTreeTabs.panelIncreaseCount(panel);
     if (decrease) {
@@ -6802,6 +6919,19 @@
     if (aTab.selected && panel.selectedTab == null) {
       panel.selectedTab = aTab;
     }
+  }
+
+  function unPanelTab(aTab) {
+    deleteCustomTabValue(aTab, "panel-icon");
+    deleteCustomTabValue(aTab, "panel-label");
+    deleteCustomTabValue(aTab, "panel-id");
+
+    const previousPanel = aTab.getAttribute("panel-id");
+    if (previousPanel) {
+      window.nativeTreeTabs.panelDecreaseCount(previousPanel);
+    }
+    // if(window.nativeTreeTabs.selectedPanel)
+    aTab.removeAttribute("panel-id");
   }
 
   function makeTabBrowserAlwaysOn(aTab) {
@@ -6837,26 +6967,116 @@
     if (tCC2 != null) tCC2.remove();
   }
 
+  function findLastGlobalPinned() {
+    if (gBrowser.pinnedTabCount > 0) {
+      let lastPinned = gBrowser.pinnedTabsContainer.childNodes[gBrowser.pinnedTabCount - 1];
+      if (lastPinned.globalPinned) {
+        return lastPinned;
+      } else {
+        return window.gBrowser.tabContainer.findNextTab(lastPinned, {
+          direction: -1,
+          wrap: false,
+          filter: tab => tab.globalPinned,
+        });
+      }
+    }
+    return null;
+  }
+
+  function findFirstNonGlobalPinned() {
+    if (gBrowser.pinnedTabCount > 0) {
+      let fistPinned = gBrowser.pinnedTabsContainer.childNodes[0];
+      if (!fistPinned.globalPinned) {
+        return fistPinned;
+      } else {
+        return window.gBrowser.tabContainer.findNextTab(fistPinned, {
+          direction: 1,
+          wrap: false,
+          filter: tab => !tab.globalPinned && tab.pinned,
+        });
+      }
+    }
+    return null;
+  }
+
+  function moveTabAfterLastGlobalPinned(aTab) {
+    skipNextMoveCheck(aTab);
+    let lastGlobalPinned = findLastGlobalPinned();
+    if (lastGlobalPinned != null) {
+      nativeTreeTabs.moveTabAfter(aTab, lastGlobalPinned);
+    } else if (gBrowser.tabs[0] != aTab) {
+      gBrowser.moveTabBefore(aTab, gBrowser.tabs[0]);
+    }
+    removeSkipNextMoveCheck(aTab);
+  }
+
+  function moveTabBeforeNormalPinnedTabs(aTab) {
+    skipNextMoveCheck(aTab);
+    let firstNormalPinned = findFirstNonGlobalPinned();
+    if (firstNormalPinned != null) {
+      nativeTreeTabs.moveTabBefore(aTab, firstNormalPinned);
+    }
+    removeSkipNextMoveCheck(aTab);
+  }
+
+  function unGlobalPinTab(aTab) {
+    if (aTab.globalPinned) {
+      aTab.removeAttribute("global-pinned");
+      deleteCustomTabValue(aTab, "global-pinned");
+      nativeTreeTabs.makeSureSelectedPanelExists();
+      setPanel(aTab, nativeTreeTabs.selectedPanel, window);
+      delete aTab.globalPinned;
+      correctTabLocationAccordingToPanelId(aTab, nativeTreeTabs.selectedPanel.id, 1);
+    }
+  }
+
+  function globalPinTab(aTab) {
+    // gBrowser.pinTab(aTab)
+    if (aTab) {
+      if (!aTab.pinned) {
+        gBrowser.pinTab(aTab);
+      }
+      // only for pinned
+      unHideTab(aTab);
+      setTreeDepth(aTab, 0);
+      removeOpener(aTab);
+      moveTabBeforeNormalPinnedTabs(aTab);
+      aTab.setAttribute("global-pinned", true);
+      setCustomTabValue(aTab, "global-pinned", "true");
+      aTab.globalPinned = true;
+      unPanelTab(aTab);
+    }
+  }
+
+  function trueHideTab(aTab) {
+    if (aTab.globalPinned) {
+      return;
+    }
+    aTab.setAttribute("tabPanel-hidden", true);
+    removeTabBrowserAlwaysOn(aTab);
+  }
+
   function hideTab(aTab, panelId) {
+
     if (aTab.group) {
       aTab.group.tabs.forEach(function(cTab) {
-        cTab.setAttribute("tabPanel-hidden", true);
-        removeTabBrowserAlwaysOn(cTab);
+        trueHideTab(cTab);
       });
       if (!aTab.group.hasAttribute("save-state-collapsed"))
         aTab.group.setAttribute("save-state-collapsed", aTab.group.collapsed.toString());
       aTab.group.collapsed = true;
     } else {
-      aTab.setAttribute("tabPanel-hidden", true);
-      removeTabBrowserAlwaysOn(aTab);
+      trueHideTab(aTab);
     }
   }
 
-  function unHideTab(aTab, panelId) {
+  function unHideTab(aTab, enableAlwaysOn = true) {
     if (aTab.group) {
       aTab.group.tabs.forEach(function(cTab) {
         cTab.removeAttribute("tabPanel-hidden");
-        makeTabBrowserAlwaysOn(cTab);
+        if (enableAlwaysOn) {
+          makeTabBrowserAlwaysOn(cTab);
+        }
       });
       if (aTab.group.hasAttribute("save-state-collapsed")) {
         let unroll = aTab.group.getAttribute("save-state-collapsed");
@@ -6867,7 +7087,9 @@
       }
     } else {
       aTab.removeAttribute("tabPanel-hidden");
-      makeTabBrowserAlwaysOn(aTab);
+      if (enableAlwaysOn) {
+        makeTabBrowserAlwaysOn(aTab);
+      }
     }
   }
 
@@ -7535,19 +7757,23 @@
       moveFunction.call(this, aTab, possiblePanelTab);
       removeSkipNextMoveCheck(aTab);
     }
+    if (correction === false) {
+      let aTabTabPanelIndex = nativeTreeTabs.tabPanels.findIndex(x => x.id.toString() === aTabPanelId);
+      correction = moveTabsAccordingToTheirPanelIndex(getTabToCheck(aTab), [aTab], aTabPanelId, aTabTabPanelIndex, dir);
+    }
     return correction;
   }
 
   function moveTabsAccordingToTheirPanelIndex(previousTab, pinnedTabs, aTabTabPanelId, aTabTabPanelIndex, dir = -1) {
     let returnVal = false;
     if (isTab(previousTab) && previousTab.hasAttribute("panel-id")) {
-      let previousTabTabPanelId = previousTab.getAttribute("panel-id");
+      const previousTabTabPanelId = previousTab.getAttribute("panel-id");
       if (previousTabTabPanelId != aTabTabPanelId) {
-        let previousPanelIndex = nativeTreeTabs.tabPanels.findIndex(x => x.id.toString() === previousTabTabPanelId);
+        const previousPanelIndex = nativeTreeTabs.tabPanels.findIndex(x => x.id.toString() === previousTabTabPanelId);
         if (previousPanelIndex == null) {
           return returnVal;
         }
-        let compare = (dir == -1) ? (aTabTabPanelIndex < previousPanelIndex) : (aTabTabPanelIndex > previousPanelIndex);
+        const compare = (dir == -1) ? (aTabTabPanelIndex < previousPanelIndex) : (aTabTabPanelIndex > previousPanelIndex);
         if (compare) {
           let tabCheck = gBrowser.tabContainer.findNextTab(previousTab, {
             direction: dir,
@@ -7559,7 +7785,7 @@
               skipNextMoveCheck(cTab);
             }, this);
             if (dir == -1) {
-              let moveBefore = (tabCheck == null) ? gBrowser.tabs[0] : getNextTab(tabCheck);
+              const moveBefore = (tabCheck == null) ? gBrowser.tabs[0] : getNextTab(tabCheck);
               gBrowser.moveTabsBefore(pinnedTabs, moveBefore);
             } else {
               let moveAfter = (tabCheck == null) ? gBrowser.tabs[gBrowser.tabs.length - 1] : getPreviousTab(tabCheck);
@@ -7570,6 +7796,33 @@
             }, this);
             return true;
           }
+        }
+      }
+    } else {
+      let nextTab = getNextTab(pinnedTabs[pinnedTabs.length - 1]);
+      if (nextTab && nextTab.globalPinned && !pinnedTabs[pinnedTabs.length - 1].globalPinned) {
+        while (nextTab && nextTab.globalPinned) {
+          // moved before globals?
+          moveTabBeforeNormalPinnedTabs(nextTab);
+          let previousNext = nextTab;
+          nextTab = getNextTab(pinnedTabs[pinnedTabs.length - 1]);
+          if (previousNext == nextTab) {
+            nextTab = null;
+            console.error("Correction move didn't happen, prevented infinity loop")
+          }
+        }
+        if (nextTab == null) {
+          return true;
+        }
+      }
+      if (nextTab == null) {
+        return returnVal;
+      }
+      const nextTabPanelId = nextTab.getAttribute("panel-id");
+      if (nextTabPanelId != null && nextTabPanelId != aTabTabPanelId) {
+        const nextPanelIndex = nativeTreeTabs.tabPanels.findIndex(x => x.id.toString() === nextTabPanelId);
+        if (aTabTabPanelIndex > nextPanelIndex) {
+          return moveTabsAccordingToTheirPanelIndex(nextTab, pinnedTabs, aTabTabPanelId, aTabTabPanelIndex, 1);
         }
       }
     }
@@ -8362,6 +8615,100 @@
     return item;
   }
 
+  function addItemToTabContextMenu(id, label, accesskey, context_position, classicSector, classicPosition, altSector, altPosition, tabContextMenu = null) {
+
+    if (tabContextMenu == null) {
+      tabContextMenu = document.getElementById("tabContextMenu");
+    }
+
+    if (!tabContextMenu) {
+      return;
+    }
+
+    let item = document.createXULElement("menuitem");
+    item.setAttribute("id", id);
+    item.setAttribute("label", label);
+    item.setAttribute("accesskey", accesskey);
+    item.setAttribute("custom-context-item", "");
+
+    if (context_position != null) {
+      context_position.after(item);
+    } else {
+      return;
+    }
+    //Insert in correct position
+    try {
+      if (TabContextMenu.MENU_SECTIONS) {
+        if (!TabContextMenu.MENU_SECTIONS.classic.tabContextMenu[classicSector].items.includes(("#" + item.id)))
+          TabContextMenu.MENU_SECTIONS.classic.tabContextMenu[classicSector].items.splice(classicPosition, 0, ("#" + item.id));
+        if (!TabContextMenu.MENU_SECTIONS.altstructure.tabContextMenu[altSector].items.includes(("#" + item.id)))
+          TabContextMenu.MENU_SECTIONS.altstructure.tabContextMenu[altSector].items.splice(altPosition, 0, ("#" + item.id));
+      }
+    } catch (error) {
+      console.error(error);
+    }
+    return item;
+  }
+
+  function addglobalPinnedTabs() {
+
+    let elementsCreated = [];
+
+    let globalPinContext = addItemToTabContextMenu("context_globalPinTab", "Global Pin", "i", document.getElementById("context_pinTab"), 1, 3, 1, 0);
+    let unGlobalPinContext = addItemToTabContextMenu("context_unGlobalPinTab", "Set as Normal Pinned", "n", document.getElementById("context_pinTab"), 1, 3, 1, 0);
+
+    if (globalPinContext == null || unGlobalPinContext == null) {
+      return;
+    }
+
+    elementsCreated.push(globalPinContext);
+    elementsCreated.push(unGlobalPinContext);
+
+    function updateTabContextMenu(aEvent) {
+      if (aEvent.target !== tabContextMenu) return;
+      let contextTab = TabContextMenu.contextTab;
+
+      const globalPinned = (TabContextMenu.contextTabs != null && TabContextMenu.contextTabs.find(t => t.globalPinned)) || contextTab.globalPinned;
+      const nonPinned = (TabContextMenu.contextTabs != null && TabContextMenu.contextTabs.find(t => !t.pinned)) || !contextTab.pinned;
+      const onlyGlobal = (TabContextMenu.contextTabs != null && TabContextMenu.contextTabs.find(t => !t.globalPinned));
+
+      // context option only on already pinned?
+      // tabContextMenu.querySelector("#context_globalPinTab").hidden = nonPinned || globalPinned;
+      tabContextMenu.querySelector("#context_globalPinTab").hidden = globalPinned;
+      tabContextMenu.querySelector("#context_unGlobalPinTab").hidden = !globalPinned;
+
+      const ids = ["#moveTopanel-tab-submenu", "#context_moveTabToGroup", "#context_moveTabToSplitView", "#context_duplicateTab", "#context_closeTab", "#context_closeTabOptions"]
+      ids.forEach((itemId) => {
+        const item = tabContextMenu.querySelector(itemId);
+        item.hidden = !onlyGlobal;
+      });
+    }
+
+    tabContextMenu.addEventListener("popupshowing", updateTabContextMenu);
+
+    let originalRemove = globalPinContext.remove;
+
+    globalPinContext.remove = function() {
+      tabContextMenu.removeEventListener("popupshowing", updateTabContextMenu);
+      return originalRemove.apply(this, arguments);
+    }
+
+    globalPinContext.addEventListener("click", (aEvent) => {
+      let contextTabs = TabContextMenu.contextTabs;
+      contextTabs.forEach((t) => {
+        globalPinTab(t)
+      });
+    });
+
+    unGlobalPinContext.addEventListener("click", (aEvent) => {
+      let contextTabs = TabContextMenu.contextTabs;
+      contextTabs.forEach((t) => {
+        unGlobalPinTab(t)
+      });
+    });
+    return elementsCreated;
+  }
+
 /************************************************************/
 /*************    Extra Features segment        *************/
 /************************************************************/
@@ -8734,43 +9081,22 @@
     elementsCreated.push(setColorTabContext);
     tabContextMenu.prepend(setColorTabContext);
 
-    let ids = ["context_openANewTab", "context_moveTabToNewGroup", "context_moveTabToGroup", "moveTopanel-tab-submenu",
-   "context_moveTabOptions", "context_closeTabOptions", "rename-nest-contextmenu", "setIcon-nest-contextmenu"
-   , "setColor-nest-contextmenu"];
-
     function updateTabContextMenu(aEvent) {
       if (aEvent.target !== tabContextMenu) return;
       let contextTab = TabContextMenu.contextTab;
+      const tabContextMenuDom = document.getElementById("tabContextMenu");
+
       if (contextTab.hasAttribute("nestTab")) {
-        tabContextMenu.childNodes.forEach(function(child) {
-          if (!ids.includes(child.id)) {
-            child.style.display = "none";
-          }
-        });
-        tabContextMenu.querySelector("#rename-nest-contextmenu").style.display = "";
-        tabContextMenu.querySelector("#setIcon-nest-contextmenu").style.display = "";
-        tabContextMenu.querySelector("#setColor-nest-contextmenu").style.display = "";
+        tabContextMenuDom.setAttribute("nestTab", "");
         return;
       } else {
-        tabContextMenu.childNodes.forEach(function(child) {
-          child.style.display = "";
-        });
-        tabContextMenu.querySelector("#rename-nest-contextmenu").style.display = "none";
-        tabContextMenu.querySelector("#setIcon-nest-contextmenu").style.display = "none";
-        tabContextMenu.querySelector("#setColor-nest-contextmenu").style.display = "none";
+        tabContextMenuDom.removeAttribute("nestTab", "");
 
         let colorTab = tabContextMenu.querySelector("#setColor-tab-contextmenu");
-        if (nativeTreeTabs.addColorTabContext.value == false) {
-          colorTab.style.display = "none";
-        } else {
-          colorTab.style.display = "";
-        }
-
+        colorTab.hidden = !nativeTreeTabs.addColorTabContext.value;
       }
-      if (contextTab.pinned) {
-        tabContextMenu.querySelector("#nest-tabs-contextmenu").style.display = "none";
-      }
-
+      const anyPinned = TabContextMenu.contextTabs.find(t => t.pinned) || contextTab.pinned;
+      tabContextMenu.querySelector("#nest-tabs-contextmenu").hidden = anyPinned;
       let multiple = (multiSelected(contextTab)) ?
         true : false;
       if (!multiple && moveChildren) {
@@ -14662,6 +14988,11 @@
 
     /*Tab Groups*/
 
+    tab-group,tab-group > *{
+      --tab-group-color:var(--tab-group-background-color,var(--tab-group-color));
+      --tab-group-color-pale:var(--tab-group-text-color-invert,var(--tab-group-color-pale));
+    }
+
     .tab-group-overflow-count-container {
       #tabbrowser-tabs:not([expanded]) &::after {
         inset-inline: 0px auto!important;
@@ -14727,7 +15058,6 @@
       }
     }
     @media not -moz-pref("treeTabs.style.customGroups",0){
-
       .tab-group-label-hover-highlight {
         block-size: clamp(0, 16px, calc( var(--tab-height) - var(--tab-close-button-padding) )) auto!important;
         #tabbrowser-tabs[orient="vertical"][expanded] & {
@@ -14838,7 +15168,7 @@
           align-self: unset!important;
           border-radius:0px!important;
         }
-      }
+    }
     }
     @media -moz-pref("browser.nova.enabled"){
       @media -moz-pref("treeTabs.style.customGroups", 5){
@@ -14847,6 +15177,9 @@
             border-radius:6px!important;
             border-end-start-radius:4px!important;
             border: 1px solid light-dark( var(--tab-group-color),white)!important;
+            tab-group:not([collapsed]) & {
+              background-color:color-mix( in srgb, var(--tab-group-color) 70%, black)!important;
+            }
             color:light-dark(black,white)!important;
             @media (prefers-color-scheme: light) {
               background-color:color-mix( in srgb, var(--tab-group-color) 10%, transparent)!important;
@@ -14901,22 +15234,33 @@
               padding-right: 5px;
               line-height: var(--tab-group-label-size);
           }
-
+          @media  -moz-pref("treeTabs.style.customGroups", 5)
+          {
+            .group-tab-counter[default-group-type]{
+              tab-group:not([collapsed]) & {
+                background-color:color-mix( in srgb, var(--tab-group-color) 70%, black)!important;
+              }
+              color:light-dark(black,white)!important;
+            }
+          }
           @media not -moz-pref("browser.nova.enabled"),
           -moz-pref("treeTabs.style.customGroups", 5)
           {
             .group-tab-counter[default-group-type]{
               box-sizing: border-box;
               background-color: var(--tab-group-color);
-              /* 153 */
-              @media -moz-pref("treeTabs.browserVersion153"){
-                background-color: light-dark(var(--tab-group-color), var(--tab-group-color-invert));
-              }
               border: 1px solid light-dark(var(--tab-group-color), var(--tab-group-color-pale));
               height:var(--tab-group-label-size)!important;
               border-left-width: 0!important;
               color: light-dark(var(--tab-group-color-pale), var(--tab-group-label-text-dark));
             }
+            /* 153 */
+            @media -moz-pref("treeTabs.browserVersion153"){
+              .group-tab-counter[default-group-type]{
+                background-color: light-dark(var(--tab-group-color), var(--tab-group-color-invert));
+              }
+            }
+
             @media not -moz-pref("treeTabs.style.customGroups", 5){
               tab-group[collapsed] .group-tab-counter[default-group-type]{
                 background-color: var(--tab-group-color-invert);
@@ -14967,7 +15311,9 @@
               }
               tab-group[collapsed]:not([previewpanelactive]) .group-tab-counter[default-group-type]{
                 background-color: var(--tab-group-background-color);
-                color: light-dark(var(--tab-group-color), var(--tab-group-color-pale));
+                @media not -moz-pref("treeTabs.style.customGroups", 5){
+                  color: light-dark(var(--tab-group-color), var(--tab-group-color-pale));
+                }
               }
               tab-group[previewpanelactive]
               .group-tab-counter[default-group-type]{
@@ -15173,6 +15519,56 @@
       max-width:37em;
       -moz-context-properties: fill, stroke;
       fill: currentColor;
+    }
+    
+    /* Global Tabs indicator */
+    .tabbrowser-tab[global-pinned] .tab-background {
+      position: relative !important;
+      overflow: hidden !important;
+    }
+    .tabbrowser-tab[global-pinned] .tab-background::after {
+      content: "";
+      display: block;
+      position: absolute;
+      top: -1px; 
+      right:-2px; 
+      --ind-size: 18px; 
+      width: var(--ind-size); 
+      height:  var(--ind-size);  
+      background: radial-gradient(
+        circle at 100% 0%, 
+        rgba(255, 215, 0, 1) 0%,
+        rgba(55, 165, 0, 1) 90%,  
+        rgba(255, 140, 220, 1) 100% 
+      ) !important;
+      /*clip-path: polygon(100% 0, 0 0, 100% 100%);*/
+      clip-path: path('M 16 0 L 0 0 Q 12 6 16 15 Z');
+      transform-origin: top right !important;
+      pointer-events: none !important; 
+      --enlarge-scale:calc(  0.8 + ( var(--tab-border-radius-forced) ) / ( 4 * 24px)  );
+      transform: scale(var(--enlarge-scale));
+      opacity: 0.7; 
+      backdrop-filter: blur(5px);
+      transition: opacity 0.3s ease, transform 0.3s ease;
+    }
+    #tabbrowser-tabs[expanded] .tabbrowser-tab[global-pinned] .tab-background::after{
+      --enlarge-scale:calc(  1 + ( var(--tab-border-radius-forced) ) / ( 4 * 24px)  );
+    }
+    #tabbrowser-tabs[expanded] .tabbrowser-tab[global-pinned] .tab-background::after{
+      ---enlarge-scale:calc(  1 + ( var(--tab-border-radius-forced) ) / ( 4 * 24px)  );
+    }
+    .tabbrowser-tab[global-pinned]:hover .tab-background::after {
+      opacity: 1 ;
+      transform: scale(calc( var(--enlarge-scale) + 0.14)); /* Grows slightly to catch the eye */
+    }
+    @container (max-width: 50px) {
+      .tabbrowser-tab[global-pinned] .tab-background::after {
+        --enlarge-scale:calc(  0.8 + ( var(--tab-border-radius-forced) ) / ( 4 * 24px)  );
+      }
+    }
+    .tabbrowser-tab[global-pinned][selected] .tab-background::after {
+      right:-4px; 
+      opacity: 0.9;
     }
 
     /*Styling*/
@@ -15464,7 +15860,26 @@
         margin-bottom: 70px!important;
       }
     }
-
+    /*Nest tabs context menu*/
+    #tabContextMenu[nestTab] > * {
+      display:none!important;
+    }
+    #rename-nest-contextmenu,
+    #setIcon-nest-contextmenu,
+    #setColor-nest-contextmenu{
+      display:none!important;
+    }
+    #tabContextMenu[nestTab] {
+    #rename-nest-contextmenu,
+    #setIcon-nest-contextmenu,
+    #setColor-nest-contextmenu,
+    #context_openANewTab, #context_moveTabToNewGroup, #context_moveTabToGroup, #moveTopanel-tab-submenu,
+       #context_moveTabOptions, #context_closeTabOptions, #rename-nest-contextmenu, #setIcon-nest-contextmenu
+       , #setColor-nest-contextmenu{
+        display:flex!important;
+       }
+  }
+       
     /*Set icon popup*/
     #icon-selector-popup{
       padding:15px;
