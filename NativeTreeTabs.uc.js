@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           Native Tree Tabs
-// @version        0.4.9.1
+// @version        0.4.9.2
 // @supports       153+
 // @branch         main
 // ==/UserScript==
@@ -95,6 +95,9 @@
     goBackBehavior: {
       value: 0,
       timer: 1,
+    },
+    globalTabsClose: {
+      value: 0,
     },
     moveNewTabsDirectlyUnderParent: {
       value: true
@@ -360,7 +363,7 @@
       this.domainAutoColorStyles = [];
       this.customStyle = [];
 
-      _colorizedDomains = [];
+      _colorizedDomains.length = 0;
       this.generatedColors = [];
       this.generatedColorsLight = [];
 
@@ -1778,6 +1781,10 @@
           nativeTreeTabs.hoverTabs = [];
         }
       }
+      const tabPreviewPanel = document.getElementById("tab-preview-panel");
+      if (tabPreviewPanel) {
+        tabPreviewPanel.style.removeProperty("display");
+      }
     },
 
     getHoverTabsSorted: function() {
@@ -1797,13 +1804,19 @@
       let prevDelta = 0;
       let ogout = true;
 
+      const tabPreviewPanel = document.getElementById("tab-preview-panel");
+
       let handleMouseMove = function(aEvent) {
         if (ogout) {
           nativeTreeTabs.getHoverTabsSorted().forEach((t) => {
             t.removeAttribute("multiselected");
           });
-          addToHovertabs(ogTab);
+          addToHoverTabs(ogTab);
+          nativeTreeTabs.allowHoverTabsClear = false;
           ogout = false;
+          if (tabPreviewPanel) {
+            tabPreviewPanel.style.display = "none"
+          }
         }
         if (aEvent.ctrlKey || aEvent.shiftKey || aEvent.altKey || aEvent.metaKey) {
           return;
@@ -1825,22 +1838,29 @@
               nativeTreeTabs.hoverTabs.length = 1;
             }
           } else if (nativeTreeTabs.hoverTabs.includes(aTab)) {
-            let index = nativeTreeTabs.hoverTabs.indexOf(aTab);
+            let index;
+            if (aTab.splitview && aTab.splitview.tabs.length > 1 && nativeTreeTabs.hoverTabs.includes(aTab.splitview.tabs[0]) && nativeTreeTabs.hoverTabs.includes(aTab.splitview.tabs[1])) {
+              aTab.splitview
+              index = Math.min(nativeTreeTabs.hoverTabs.indexOf(aTab.splitview.tabs[0]), nativeTreeTabs.hoverTabs.indexOf(aTab.splitview.tabs[1]));
+            } else {
+              index = nativeTreeTabs.hoverTabs.indexOf(aTab);
+            }
             for (let i = nativeTreeTabs.hoverTabs.length - 1; i >= index; i--) {
               nativeTreeTabs.hoverTabs[i].removeAttribute("multiselected", "");
-              nativeTreeTabs.hoverTabs.splice(i, 1);
             }
+            nativeTreeTabs.hoverTabs.length = index;
+
           } else if (!nativeTreeTabs.hoverTabs.includes(aTab)) {
             let lastAdded = getPosition(nativeTreeTabs.hoverTabs[nativeTreeTabs.hoverTabs.length - 1]);
             if (getPosition(aTab) < getPosition(ogTab)) {
               for (let i = lastAdded - 1; i >= getPosition(aTab); i--) {
                 let t = gBrowser.tabs[i];
-                addToHovertabs(t);
+                addToHoverTabs(t);
               }
             } else {
               for (let i = lastAdded + 1; i <= getPosition(aTab); i++) {
                 let t = gBrowser.tabs[i];
-                addToHovertabs(t);
+                addToHoverTabs(t);
               }
             }
           }
@@ -1852,14 +1872,14 @@
         if (aEvent.button == 0 &&
           getClosest(aEvent.target, "menupopup") == null && getClosest(aEvent.target, "panel") == null &&
           (getClosest(aEvent.target, "tab") == null || !getClosest(aEvent.target, "tab").hasAttribute("multiselected"))) {
-          nativeTreeTabs.allowHoverTabsClear = true;
-          nativeTreeTabs.clearHoverTabs(null, true);
+          setTimeout(() => {
+            nativeTreeTabs.clearHoverTabs(null, true);
+          }, 200);
         }
         document.removeEventListener("mousedown", clearOnClick);
       }
 
       let forceClear = function(aEvent) {
-        nativeTreeTabs.allowHoverTabsClear = true;
         if (aEvent.button == 0 &&
           getClosest(aEvent.target, "menupopup") == null && getClosest(aEvent.target, "panel") == null &&
           (getClosest(aEvent.target, "tab") == null || !getClosest(aEvent.target, "tab").hasAttribute("multiselected"))) {
@@ -1867,25 +1887,30 @@
         } else {
           setTimeout(() => {
             nativeTreeTabs.clearHoverTabs(null, true);
-          }, 100);
+          }, 200);
         }
         document.removeEventListener("mouseup", forceClear, true);
         document.removeEventListener("dragend", forceClear, true);
       }
 
       let handleMouseUp = function(aEvent) {
-        document.removeEventListener("mousemove", handleMouseMove);
-        document.removeEventListener("mouseup", handleMouseUp);
-        if (nativeTreeTabs.hoverTabs.length < 2) {
-          nativeTreeTabs.clearHoverTabs();
-          return;
+        if (aEvent.button == 2) {
+          document.removeEventListener("mousemove", handleMouseMove);
+          document.removeEventListener("mouseup", handleMouseUp);
+          if (nativeTreeTabs.hoverTabs.length < 2 && (gBrowser.selectedTabs == null || gBrowser.selectedTabs.length < 2)) {
+            nativeTreeTabs.allowHoverTabsClear = true;
+            nativeTreeTabs.clearHoverTabs(null, true);
+            return;
+          }
+          nativeTreeTabs.allowHoverTabsClear = false;
+          document.addEventListener("mousedown", clearOnClick);
+          document.addEventListener("mouseup", forceClear, true);
+          document.addEventListener("dragend", forceClear, true);
+          previousOver = null;
+          setTimeout(() => {
+            nativeTreeTabs.allowHoverTabsClear = true;
+          }, 150);
         }
-        nativeTreeTabs.allowHoverTabsClear = false;
-        document.addEventListener("mousedown", clearOnClick);
-        document.addEventListener("mouseup", forceClear, true);
-        document.addEventListener("dragend", forceClear, true);
-
-        previousOver = null;
       };
 
       document.addEventListener("mousemove", handleMouseMove);
@@ -1918,7 +1943,7 @@
 
       nativeTreeTabs.allowHoverTabsClear = false;
 
-      addToHovertabs(ogTab);
+      addToHoverTabs(ogTab);
 
       let nextTab = getNextTab(ogTab);
       let treeDepth = getTreeDepth(ogTab);
@@ -1929,7 +1954,7 @@
         if (nextTabTreeDepth == null || nextTabTreeDepth <= treeDepth) {
           break;
         }
-        addToHovertabs(nextTab);
+        addToHoverTabs(nextTab);
         nextTab = getNextTab(nextTab);
       }
 
@@ -3216,6 +3241,11 @@
         maxValue: 2,
         defaultValue: 0
       });
+      this.observeTopic("treeTabs.behavior.globalTabsClose", this.globalTabsClose, this.globalTabsClose.value, isIntegerValueCheck, {
+        minValue: 0,
+        maxValue: 3,
+        defaultValue: 0
+      });
       this.observeTopic("treeTabs.behavior.switchOnClose", this.switchOnClose, this.switchOnClose.value, switchOnCloseValueCheck);
       this.observeTopic("treeTabs.rootTabTopMargin");
       this.observeTopic("treeTabs.branchTabTopMargin");
@@ -3459,15 +3489,20 @@
 
           checkForNextNestClose(aTab);
 
-          // Don't allow Global Pinned Tabs to close from middle click and context menu
-          if (aTab.globalPinned && aOptions && aOptions.metricsContext && aOptions.metricsContext.isUserTriggered) {
-            if (aOptions.metricsContext.telemetrySource == "middle_click" || aOptions.metricsContext.telemetrySource == "tab_menu") {
+          if (aTab.globalPinned && aOptions && nativeTreeTabs.globalTabsClose.value != 3) {
+            const gTc = nativeTreeTabs.globalTabsClose.value;
+            // Don't allow Global Pinned Tabs to close from middle click and context menu
+            if (aOptions.metricsContext && aOptions.metricsContext.isUserTriggered) {
+              if ((aOptions.metricsContext.telemetrySource == "middle_click" && gTc != 1) ||
+                (aOptions.metricsContext.telemetrySource == "tab_menu" && gTc != 2)) {
+                return;
+              }
+            }
+            // 153
+            if ((aOptions.triggeringEvent != null && aOptions.triggeringEvent.button == 1 && gTc != 1) ||
+              (aOptions.telemetrySource && aOptions.telemetrySource == "tab_strip" && gTc != 2)) {
               return;
             }
-          }
-          // 153
-          if (aTab.globalPinned && aOptions && ((aOptions.triggeringEvent != null && aOptions.triggeringEvent.button == 1) || aOptions.telemetrySource) && aOptions.telemetrySource == "tab_strip") {
-            return;
           }
 
           if (aTab.selected) {
@@ -5239,7 +5274,8 @@
           this.generatedColorsUsed = 0;
         }
 
-        const bgColorNumber = getClosestLessUsedAtIndex(this.generatedColors, index, this.generatedColorsReuses)
+        const extraUses = 1;
+        const bgColorNumber = getClosestLessUsedAtIndex(this.generatedColors, index, this.generatedColorsReuses + extraUses)
 
         function getClosestLessUsedAtIndex(array, targetIndex, lessThan) {
           // Try to avoid reusing the same colors
@@ -5268,7 +5304,9 @@
 
         this.generatedColors[bgColorNumber].used++;
         this.generatedColorsLight[bgColorNumber].used++;
-        this.generatedColorsUsed++;
+        if (this.generatedColors[bgColorNumber].used >= this.generatedColorsReuses + extraUses) {
+          this.generatedColorsUsed++;
+        }
 
         addRulesForDomain(domain, operator, this.generatedColors[bgColorNumber].color, this.generatedColorsLight[bgColorNumber].color);
       }
@@ -7408,10 +7446,17 @@
     return false;
   }
 
-  function addToHovertabs(tab) {
-    if (!tab.hidden && !(tab.group && tab.group.collapsed)) {
-      nativeTreeTabs.hoverTabs.push(tab);
-      tab.setAttribute("multiselected", "");
+  function addToHoverTabs(aTab) {
+    if (!aTab.hidden && !(aTab.group && aTab.group.collapsed)) {
+      let tabs = (aTab.splitview) ? aTab.splitview.tabs : [aTab];
+
+      tabs.forEach(function(tab) {
+        if (!isTab(tab)) {
+          return;
+        }
+        nativeTreeTabs.hoverTabs.push(tab);
+        tab.setAttribute("multiselected", "");
+      }, this);
     }
   }
 
@@ -8677,11 +8722,16 @@
       tabContextMenu.querySelector("#context_globalPinTab").hidden = globalPinned;
       tabContextMenu.querySelector("#context_unGlobalPinTab").hidden = !globalPinned;
 
-      const ids = ["#moveTopanel-tab-submenu", "#context_moveTabToGroup", "#context_moveTabToSplitView", "#context_duplicateTab", "#context_closeTab", "#context_closeTabOptions"]
+      const ids = ["#moveTopanel-tab-submenu", "#context_moveTabToGroup", "#context_moveTabToSplitView", "#context_duplicateTab", "#context_closeTabOptions"]
       ids.forEach((itemId) => {
         const item = tabContextMenu.querySelector(itemId);
         item.hidden = !onlyGlobal;
       });
+
+      const allowClose = (nativeTreeTabs.globalTabsClose.value == 3 || nativeTreeTabs.globalTabsClose.value == 2) ? false : !onlyGlobal;
+      const closeOption = tabContextMenu.querySelector("#context_closeTab");
+
+      closeOption.hidden = allowClose;
     }
 
     tabContextMenu.addEventListener("popupshowing", updateTabContextMenu);
@@ -12983,17 +13033,24 @@
         return checkBox;
       }
 
-      /*  Domain Color Rules Functions  */
-      function addDomainColorRulesSettings(container) {
+      function addExtraSection(name) {
         let section = document.createElement("div");
-        section.id = "domain-rules-section";
+        section.className = "extra-rules-section";
 
         let header = document.createElement("div");
-        header.className = "domain-rules-header";
-        header.textContent = "Per Domain Tab Colors";
+        header.className = "extra-rules-header";
+        header.textContent = name;
         header.addEventListener("click", () => {
           section.classList.toggle("expanded");
         });
+
+        section.appendChild(header);
+        return section;
+      }
+
+      /*  Domain Color Rules Functions  */
+      function addDomainColorRulesSettings(container) {
+        let section = addExtraSection("Per Domain Tab Color");
 
         let content = document.createElement("div");
         content.className = "domain-rules-content";
@@ -13010,7 +13067,6 @@
 
         content.appendChild(listContainer);
         content.appendChild(addBtn);
-        section.appendChild(header);
         createSliderInput("treeTabs.style.customColorIntensity", {
           min: 1,
           step: 1,
@@ -13257,6 +13313,20 @@
         label: "Close and select last active",
         value: 2
       }], "number", extra);
+      createSelectBox("treeTabs.behavior.globalTabsClose", "Global Pins allow close:", [{
+          label: "Never",
+          value: 0
+      }, {
+          label: "Middle Click",
+          value: 1
+      }, {
+          label: "Context Menu",
+          value: 2
+      }, {
+          label: "Both",
+          value: 3
+      }
+      ], "number", extra);
       createMenuListBox("treeTabs.behavior.switchOnClose", "When active tab closes, switch to (priority):", [{
           label: "First child",
           value: 0
@@ -13483,7 +13553,7 @@
           moz-fieldset[section-disabled] .ntt-checkbox:not(:first-child,[label="Enable automatic updates"]){
             display:none!important;
           }
-          moz-fieldset[section-disabled] #domain-rules-section{
+          moz-fieldset[section-disabled] .extra-rules-section{
             display:none!important;
           }
           moz-fieldset[section-disabled] .ntt-input{
@@ -13633,7 +13703,7 @@
             background-color: color-mix(in srgb, var(--button-background-color-active) 25%, transparent)!important;
             opacity:0.7;
           }
-          #domain-rules-section .ntt-input{
+          .extra-rules-section .ntt-input{
             max-width:calc( 100% - 5px );
           }
           .ntt-input .extra-button{
@@ -13910,13 +13980,13 @@
 
           /* Domain Color Rules Settings UI */
 
-         #domain-rules-section {
+         .extra-rules-section {
            margin-block: 12px;
            border: 1px solid var(--panel-separator-color, rgba(0,0,0,0.1));
            border-radius: 6px;
            overflow: hidden;
          }
-         .domain-rules-header {
+         .extra-rules-header {
            display: flex;
            align-items: center;
            cursor: pointer;
@@ -13925,20 +13995,20 @@
            background: var(--arrowpanel-dimmed, rgba(0,0,0,0.05));
            user-select: none;
          }
-         .domain-rules-header::before {
+         .extra-rules-header::before {
            content: "▶";
            margin-right: 8px;
            font-size: 0.8em;
            transition: transform 0.2s ease;
            display: inline-block;
          }
-         #domain-rules-section.expanded .domain-rules-header::before {
+         .extra-rules-section.expanded .extra-rules-header::before {
            transform: rotate(90deg);
          }
-         #domain-rules-section:not(.expanded) > *:not(.domain-rules-header){
+         .extra-rules-section:not(.expanded) > *:not(.extra-rules-header){
           display: none!important;
          }
-         #domain-rules-section
+         .extra-rules-section
          .ntt-checkbox{
           margin-left:10px;
          }
@@ -13946,7 +14016,7 @@
            padding-block: 12px;
            padding-inline: 4px;
          }
-         #domain-rules-section.expanded .domain-rules-content {
+         .extra-rules-section.expanded .domain-rules-content {
            display: block;
          }
          .domain-rule-item {
@@ -14167,6 +14237,7 @@
       display: flex;
       padding-inline:4px;
       padding-top:2px;
+      -moz-window-dragging: no-drag;
     }
     #search-all-tabs-button image{
       display: inline-flex;
