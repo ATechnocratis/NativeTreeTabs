@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           Native Tree Tabs
-// @version        0.4.9.2
+// @version        0.4.9.3
 // @supports       153+
 // @branch         main
 // ==/UserScript==
@@ -1808,11 +1808,10 @@
 
       let handleMouseMove = function(aEvent) {
         if (ogout) {
-          nativeTreeTabs.getHoverTabsSorted().forEach((t) => {
-            t.removeAttribute("multiselected");
-          });
-          addToHoverTabs(ogTab);
+          nativeTreeTabs.allowHoverTabsClear = true;
+          nativeTreeTabs.clearHoverTabs(null, true);
           nativeTreeTabs.allowHoverTabsClear = false;
+          addToHoverTabs(ogTab);
           ogout = false;
           if (tabPreviewPanel) {
             tabPreviewPanel.style.display = "none"
@@ -1875,22 +1874,25 @@
           setTimeout(() => {
             nativeTreeTabs.clearHoverTabs(null, true);
           }, 200);
-        }
-        document.removeEventListener("mousedown", clearOnClick);
-      }
-
-      let forceClear = function(aEvent) {
-        if (aEvent.button == 0 &&
-          getClosest(aEvent.target, "menupopup") == null && getClosest(aEvent.target, "panel") == null &&
-          (getClosest(aEvent.target, "tab") == null || !getClosest(aEvent.target, "tab").hasAttribute("multiselected"))) {
-          nativeTreeTabs.clearHoverTabs(null, true);
         } else {
           setTimeout(() => {
             nativeTreeTabs.clearHoverTabs(null, true);
           }, 200);
         }
-        document.removeEventListener("mouseup", forceClear, true);
-        document.removeEventListener("dragend", forceClear, true);
+        document.removeEventListener("mouseup", clearOnClick);
+        document.removeEventListener("mousedown", removeAndClear, true);
+        document.removeEventListener("dragend", clearOnClick);
+      }
+
+      let removeAndClear = function(aEvent) {
+        if (aEvent.button == 2) {
+          setTimeout(() => {
+            nativeTreeTabs.clearHoverTabs(null, true);
+          }, 200);
+          document.removeEventListener("mouseup", clearOnClick);
+          document.removeEventListener("dragend", clearOnClick);
+          document.removeEventListener("mousedown", removeAndClear, true);
+        }
       }
 
       let handleMouseUp = function(aEvent) {
@@ -1903,9 +1905,9 @@
             return;
           }
           nativeTreeTabs.allowHoverTabsClear = false;
-          document.addEventListener("mousedown", clearOnClick);
-          document.addEventListener("mouseup", forceClear, true);
-          document.addEventListener("dragend", forceClear, true);
+          document.addEventListener("mouseup", clearOnClick);
+          document.addEventListener("dragend", clearOnClick);
+          document.addEventListener("mousedown", removeAndClear, true);
           previousOver = null;
           setTimeout(() => {
             nativeTreeTabs.allowHoverTabsClear = true;
